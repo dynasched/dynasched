@@ -36,7 +36,10 @@ static void take_string(const pmix_info_t *info, char **dest, pmix_status_t *rce
     *dest = strdup(info->value.data.string);
 }
 
-/* A number a directive must carry, as a uint32 */
+#ifdef PMIX_ALLOC_UID
+/* A number a directive must carry, as a uint32.  Only the
+ * PMIX_ALLOC_UID/GID directives use it, and a PMIx that does not
+ * define them leaves it unused. */
 static void take_uint32(const pmix_info_t *info, uint32_t *dest, bool *given,
                         pmix_status_t *rcerr)
 {
@@ -48,6 +51,7 @@ static void take_uint32(const pmix_info_t *info, uint32_t *dest, bool *given,
     }
     *given = true;
 }
+#endif
 
 static void request_init(int fd, short args, void *cbdata)
 {
