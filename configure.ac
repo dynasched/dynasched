@@ -710,6 +710,19 @@ AS_IF([test $dsched_have_good_python -eq 1],
 #
 # Setup Sphinx processing
 #
+# The docs draw their diagrams with Sphinx's graphviz extension, which
+# runs Graphviz's dot.  Sphinx only warns when dot is missing, and the
+# docs are built with warnings as errors, so a build without dot would
+# fail.  Without dot, treat Sphinx as absent: skip building the docs,
+# or stop here if --enable-sphinx insisted on building them.
+AC_PATH_PROG([DOT], [dot], [])
+AS_IF([test -z "$DOT" && test "$enable_sphinx" != "no"],
+      [AS_IF([test "$enable_sphinx" = "yes"],
+             [AC_MSG_WARN([Graphviz (dot) was not found, but --enable-sphinx was specified])
+              AC_MSG_ERROR([Cannot continue])])
+       AC_MSG_WARN([Graphviz (dot) was not found; the docs will not be built])
+       enable_sphinx=no])
+
 # Note that we have to double escape the URL below
 # so that the # it contains doesn't confuse the Autotools
 

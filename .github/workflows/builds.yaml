@@ -51,6 +51,8 @@ jobs:
             python -m venv venv
             . ./venv/bin/activate
             pip3 install -r docs/requirements.txt
+            # the docs' diagrams are drawn by Graphviz's dot
+            brew install graphviz
             sphinx=--enable-sphinx
         fi
 
@@ -86,7 +88,7 @@ jobs:
     - name: Install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends software-properties-common libhwloc-dev libevent-dev
+        sudo apt-get install -y --no-install-recommends software-properties-common libhwloc-dev libevent-dev graphviz
     - name: Git clone OpenPMIx
       uses: actions/checkout@v3
       with:
@@ -135,7 +137,7 @@ jobs:
     - name: Install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends software-properties-common libhwloc-dev libevent-dev clang
+        sudo apt-get install -y --no-install-recommends software-properties-common libhwloc-dev libevent-dev clang graphviz
     - name: Git clone OpenPMIx
       uses: actions/checkout@v3
       with:
@@ -175,7 +177,7 @@ jobs:
     - name: Install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends software-properties-common libhwloc-dev libevent-dev python3 python3-pip
+        sudo apt-get install -y --no-install-recommends software-properties-common libhwloc-dev libevent-dev python3 python3-pip graphviz
     - name: Git clone OpenPMIx
       uses: actions/checkout@v3
       with:
