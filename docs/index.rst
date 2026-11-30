@@ -24,6 +24,7 @@ Table of contents
    :maxdepth: 2
    :numbered:
 
+   overview.rst
    quickstart.rst
    developers/index.rst
    contributing.rst
@@ -31,6 +32,7 @@ Table of contents
    security.rst
    license.rst
    getting-help.rst
+   related-work.rst
    installing-dsched/index.rst
    mca.rst
    man/index.rst
