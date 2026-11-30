@@ -1,3 +1,6 @@
+# Python packages for building the docs.  The docs also need Graphviz's
+# "dot" for their diagrams; it is not a Python package, so install it
+# with the system's package manager (see docs/developers/sphinx.rst).
 sphinx>=4.2.0
 docutils
 sphinx-rtd-theme

@@ -126,6 +126,27 @@ installed and add it to your ``PATH``.
 .. important:: You will need to ensure that Sphinx is in your ``PATH``
                *before* running ``configure``.
 
+.. _developers-installing-graphviz-label:
+
+Installing Graphviz
+-------------------
+
+The documentation's diagrams are drawn by `Graphviz
+<https://graphviz.org/>`_, which ``configure`` requires along with
+Sphinx before it will build the docs. Graphviz is not a Python module,
+so it is not in ``docs/requirements.txt``. Install it from your
+system's package manager. For example:
+
+.. code-block:: sh
+
+   shell$ sudo apt install graphviz     # Debian, Ubuntu
+   shell$ sudo dnf install graphviz     # Fedora, RHEL
+   shell$ sudo port install graphviz    # MacPorts
+   shell$ brew install graphviz         # Homebrew
+
+.. important:: As with Sphinx, ``dot`` must be in your ``PATH``
+               *before* running ``configure``.
+
 Running Sphinx
 --------------
 

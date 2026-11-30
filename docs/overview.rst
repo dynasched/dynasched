@@ -167,18 +167,33 @@ Minimum allocatable unit (MAU)
 The hierarchy
 ^^^^^^^^^^^^^
 
-.. code-block:: text
+.. graphviz::
+   :caption: Requests travel up from the DVMs to ``dsched``; decisions
+             travel back down.
+   :alt: dsched is attached to the backbone controller, which manages
+         the per-node backbone daemons. The backbone controller is
+         connected to one primary DVM controller per allocation, and a
+         primary DVM controller may have nested DVM controllers under
+         it.
 
-   dsched (scheduler)
-     |
-   backbone controller ---- backbone daemons (one per node)
-     |
-     +-- primary DVM controller      (one per allocation)
-     |     |
-     |     +-- nested DVM controller (for example, one per workflow)
-     |
-     +-- primary DVM controller
-           ...
+   digraph hierarchy {
+       rankdir=TB;
+       node [shape=box, style="rounded", fontname="Helvetica"];
+       edge [dir=both, arrowsize=0.7];
+
+       dsched     [label="dsched\n(scheduler)", style="rounded,bold"];
+       backbone   [label="backbone controller"];
+       daemons    [label="backbone daemons\n(one per node)", style="rounded,dashed"];
+       primary1   [label="primary DVM controller\n(one per allocation)"];
+       primary2   [label="primary DVM controller"];
+       nested     [label="nested DVM controller\n(e.g. one per workflow)"];
+
+       dsched -> backbone;
+       backbone -> daemons [dir=none, style=dashed];
+       backbone -> primary1;
+       backbone -> primary2;
+       primary1 -> nested;
+   }
 
 Requests travel up this chain to ``dsched``, and its decisions travel
 back down. When ``dsched`` grants an allocation, the backbone
