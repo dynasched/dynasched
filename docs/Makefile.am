@@ -52,6 +52,7 @@ IMAGE_SOURCE_FILES  =
 
 RST_SOURCE_FILES   = \
         $(srcdir)/*.rst \
+        $(srcdir)/developers/*.rst \
         $(srcdir)/installing-dsched/*.rst \
         $(srcdir)/installing-dsched/configure-cli-options/*.rst \
         $(srcdir)/man/*.rst \
