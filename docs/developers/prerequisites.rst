@@ -105,6 +105,19 @@ Python modules, it will simply skip building the documentation.
           <developers-installing-sphinx-label>` for details on how
           to install Sphinx and the required Python modules.
 
+.. _developers-requirements-graphviz-label:
+
+Graphviz
+--------
+
+The documentation draws its diagrams with `Graphviz
+<https://graphviz.org/>`_, through Sphinx's ``graphviz`` extension.
+Building the documentation therefore also needs Graphviz's ``dot``
+program in your ``PATH``. If ``configure`` cannot find ``dot``, it
+skips building the documentation, just as it does without Sphinx.
+:ref:`See the Installing Graphviz section
+<developers-installing-graphviz-label>`.
+
 .. important:: ``make dist`` will fail if ``configure`` did not find
                Sphinx and/or the required Python modules.
                Specifically: if ``make dist`` is not able to generate

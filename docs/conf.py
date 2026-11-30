@@ -127,7 +127,10 @@ if key in os.environ and os.environ[key] == 'True':
 # extensions coming with Sphinx (named 'sphinx.ext.*') or your custom
 # ones.
 import sphinx_rtd_theme
-extensions = ["sphinx_rtd_theme"]
+extensions = ["sphinx_rtd_theme", "sphinx.ext.graphviz"]
+
+# Diagrams are drawn by Graphviz; SVG stays sharp at any zoom.
+graphviz_output_format = 'svg'
 pygments_style = 'sphinx'
 
 # Add any paths that contain templates here, relative to this directory.
