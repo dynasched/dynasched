@@ -234,6 +234,18 @@ AC_DEFUN([DSCHED_CHECK_PMIX],[
                          AC_MSG_WARN([PMIx installation with the required capability.])
                          AC_MSG_ERROR([Cannot continue.])])
 
+    AC_MSG_CHECKING([for a scheduler's queries going to its controller])
+    DSCHED_CHECK_PMIX_CAP([SCHED_QUERY_CONTROLLER],
+                        [AC_MSG_RESULT([yes])],
+                        [AC_MSG_RESULT([no])
+                         AC_MSG_WARN([Your PMIx version does not include the])
+                         AC_MSG_WARN([PMIX_CAP_SCHED_QUERY_CONTROLLER capability flag.])
+                         AC_MSG_WARN([DynaSched requires it to ask a system controller])
+                         AC_MSG_WARN([that attaches after startup for its nodes.])
+                         AC_MSG_WARN([Please point us to a PMIx installation])
+                         AC_MSG_WARN([with the required capability.])
+                         AC_MSG_ERROR([Cannot continue.])])
+
     AC_MSG_CHECKING([for LTO compatibility])
     DSCHED_CHECK_PMIX_CAP([LTO],
                         [DSCHED_PMIX_LTO_CAPABILITY=1

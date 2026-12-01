@@ -135,10 +135,17 @@ NODES
 ``dsched`` has no source of nodes of its own. It allocates the nodes of
 the system controller it is attached to - the nodes in the controller's
 DVM, with their slots, as the controller reports them. If ``dsched``
-cannot learn the controller's nodes, it does not start.
+cannot learn the nodes of the controller it attaches to at startup, it
+does not start.
 
 Without a system controller, ``dsched`` has no nodes: it says so, and
-refuses every allocation request.
+refuses every allocation request until one attaches.
+
+A system controller can also be started after ``dsched``. When it
+attaches, ``dsched`` takes its nodes then. This happens once: the nodes
+``dsched`` takes from a system controller are kept when a controller
+attaches again, so a controller that stops and restarts does not change
+them.
 
 :ref:`dynasched(7) <man7-dynasched>` describes how ``dsched`` allocates
 from the pool.
