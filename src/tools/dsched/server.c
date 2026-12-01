@@ -82,7 +82,8 @@ static pmix_server_module_t dsched_server = {
     .tool_connected2 = dsched_tool_connected_fn,
     .allocate = dsched_alloc_fn,
     .job_control = dsched_job_ctrl_fn,
-    .session_control = dsched_session_ctrl_fn
+    .session_control = dsched_session_ctrl_fn,
+    .resource_block = dsched_resource_block_fn
 };
 
 typedef struct {
@@ -126,6 +127,9 @@ static dsched_regattr_input_t dsched_attributes[] = {
                          "PMIX_QUERY_GROUP_MEMBERSHIP",
                          "PMIX_QUERY_ALLOCATION",
                          "PMIX_QUERY_ALLOC_STATUS",
+                         "PMIX_QUERY_MIN_ALLOC_UNIT",
+                         "PMIX_QUERY_RES_BLOCKS",
+                         "PMIX_QUERY_RES_BLOCK_DEF",
                          NULL}},
     {.function = "PMIx_Job_control", .attrs = (char *[]){"PMIX_JOB_CTRL_TERMINATE", NULL}},
     {.function = "PMIx_Job_control_nb", .attrs = (char *[]){"PMIX_JOB_CTRL_TERMINATE", NULL}},
@@ -134,17 +138,24 @@ static dsched_regattr_input_t dsched_attributes[] = {
     {.function = "PMIx_Register_event_handler", .attrs = (char *[]){"NONE", NULL}},
     {.function = "PMIx_Deregister_event_handler", .attrs = (char *[]){"N/A", NULL}},
     {.function = "PMIx_Notify_event", .attrs = (char *[]){"NONE", NULL}},
+    /* what is acted on - the directives accepted but not acted on yet
+     * are not claimed, and those naming specific cpus or memory are
+     * refused */
     {.function = "PMIx_Allocation_request",
      .attrs = (char *[]){"PMIX_ALLOC_REQ_ID",
+                         "PMIX_ALLOC_ID",
                          "PMIX_ALLOC_NUM_NODES",
                          "PMIX_ALLOC_NODE_LIST",
+                         "PMIX_ALLOC_EXCLUDE",
                          "PMIX_ALLOC_NUM_CPUS",
-                         "PMIX_ALLOC_NUM_CPU_LIST",
-                         "PMIX_ALLOC_CPU_LIST",
-                         "PMIX_ALLOC_MEM_SIZE",
-                         "PMIX_ALLOC_TIME",
-                         "PMIX_ALLOC_QUEUE",
-                         "PMIX_ALLOC_PREEMPTIBLE",
+                         "PMIX_ALLOC_RES_BLOCK",
+                         "PMIX_ALLOC_NUM_BLOCKS",
+                         "PMIX_ALLOC_NOT_WAITING",
+                         "PMIX_REQUESTOR",
+                         NULL}},
+    {.function = "PMIx_Resource_block",
+     .attrs = (char *[]){"PMIX_REQUESTOR",
+                         "PMIX_ALLOC_ID",
                          NULL}},
 #if PMIX_NUMERIC_VERSION >= 0x00050000
     {.function = "PMIx_Session_control",

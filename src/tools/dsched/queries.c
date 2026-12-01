@@ -288,6 +288,17 @@ static void _query(int sd, short args, void *cbdata)
                     goto done;
                 }
 
+            } else if (0 == strcmp(q->keys[n], PMIX_QUERY_MIN_ALLOC_UNIT) ||
+                       0 == strcmp(q->keys[n], PMIX_QUERY_RES_BLOCKS) ||
+                       0 == strcmp(q->keys[n], PMIX_QUERY_RES_BLOCK_DEF)) {
+                /* about resource blocks - a block the query names that is
+                 * not defined is left out, like any key we cannot answer */
+                rc = dsched_blocks_query(q->keys[n], q, &cd->target, results);
+                if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
+                    ret = rc;
+                    goto done;
+                }
+
             } else {
                 /* a key we do not answer is left out of the results, and
                  * the status tells the requestor so */
