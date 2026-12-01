@@ -48,6 +48,7 @@ dsched_SOURCES =  \
         queries.c \
         job_ctrl.c \
         nodes.c \
+        blocks.c \
         schedule.c
 
 dsched_LDADD = \

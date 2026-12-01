@@ -62,6 +62,17 @@ extern pmix_status_t dsched_query_fn(pmix_proc_t *proct,
 extern pmix_status_t dsched_tool_connected_fn(pmix_info_t *info, size_t ninfo,
                                               pmix_tool_connection_cbfunc_t cbfunc, void *cbdata);
 
+/* users' resource blocks, and the queries about blocks - blocks.c */
+extern pmix_status_t dsched_resource_block_fn(const pmix_proc_t *requestor,
+                                              pmix_resource_block_directive_t directive,
+                                              const char *block,
+                                              const pmix_resource_unit_t *units, size_t nunits,
+                                              const pmix_info_t *info, size_t ninfo,
+                                              pmix_op_cbfunc_t cbfunc, void *cbdata);
+extern void dsched_blocks_drop_scope(const char *scope);
+extern pmix_status_t dsched_blocks_query(const char *key, const pmix_query_t *q,
+                                         const pmix_proc_t *requestor, void *results);
+
 extern pmix_status_t dsched_alloc_fn(const pmix_proc_t *client,
                                      pmix_alloc_directive_t directive,
                                      const pmix_info_t data[], size_t ndata,
