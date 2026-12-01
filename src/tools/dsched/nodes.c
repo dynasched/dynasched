@@ -50,10 +50,12 @@
 
 #include "src/util/pmix_argv.h"
 #include "src/util/pmix_output.h"
+#include "src/util/pmix_printf.h"
 #include "src/util/pmix_show_help.h"
 
 #include "src/include/dsched_constants.h"
 #include "src/include/dsched_globals.h"
+#include "src/runtime/dsched_blocks.h"
 #include "src/tools/dsched/dsched.h"
 
 /* the pool came from a controller - a controller attaching later, the
@@ -172,6 +174,19 @@ static bool good_name(const char *name)
         return false;
     }
     return NULL == strpbrk(name, "@,:= \t");
+}
+
+/* how many units of a type a node's inventory holds */
+static int node_count(const dsched_node_t *node, pmix_device_type_t type)
+{
+    int n, k = 0;
+
+    for (n = 0; n < node->nunits; n++) {
+        if (type == node->units[n].type) {
+            ++k;
+        }
+    }
+    return k;
 }
 
 /* Add one node to the pool */
@@ -326,8 +341,63 @@ static pmix_status_t take_controller_node(const pmix_value_t *val)
     return PMIX_SUCCESS;
 }
 
+/* Work out each node's inventory, and cut it into blocks: the whole node,
+ * then the blocks of each of the site's definitions. A node yields none of
+ * a definition it cannot make one whole block of, and what is left over
+ * once it has made all it can stays idle */
+static void pool_blocks(void)
+{
+    pmix_pointer_array_t cut;
+    dsched_blockdef_t *def;
+    dsched_block_t *b;
+    dsched_node_t *node;
+    char **counts = NULL, *str;
+    int n, m, made;
+
+    PMIX_CONSTRUCT(&cut, pmix_pointer_array_t);
+    pmix_pointer_array_init(&cut, DSCHED_GLOBAL_ARRAY_BLOCK_SIZE, DSCHED_GLOBAL_ARRAY_MAX_SIZE,
+                            DSCHED_GLOBAL_ARRAY_BLOCK_SIZE);
+    for (n = 0; n < dsched_globals.nodes.size; n++) {
+        node = (dsched_node_t *) pmix_pointer_array_get_item(&dsched_globals.nodes, n);
+        if (NULL == node) {
+            continue;
+        }
+        if (PMIX_SUCCESS != dsched_inventory_build(node)) {
+            pmix_output_verbose(1, dsched_globals.output,
+                                "%s node pool: the inventory of %s could not be worked out - it "
+                                "can be allocated only whole",
+                                PMIX_NAME_PRINT(&dsched_globals.myid), node->name);
+        }
+        (void) dsched_blocks_cut(node, NULL, false, &cut);
+        PMIX_LIST_FOREACH (def, &dsched_globals.blockdefs, dsched_blockdef_t) {
+            made = dsched_blocks_cut(node, def, dsched_globals.blocks_span_packages, &cut);
+            pmix_asprintf(&str, "%d %s", (0 > made) ? 0 : made, def->name);
+            PMIx_Argv_append_nosize(&counts, str);
+            free(str);
+        }
+        str = PMIx_Argv_join(counts, ',');
+        pmix_output_verbose(2, dsched_globals.output,
+                            "%s node pool: %s holds %d cores and %d devices in %d package%s: %s",
+                            PMIX_NAME_PRINT(&dsched_globals.myid), node->name,
+                            node_count(node, PMIX_DEVTYPE_CORE),
+                            node->nunits - node_count(node, PMIX_DEVTYPE_CORE), node->npackages,
+                            (1 == node->npackages) ? "" : "s", (NULL == str) ? "" : str);
+        free(str);
+        PMIx_Argv_free(counts);
+        counts = NULL;
+    }
+    for (m = 0; m < cut.size; m++) {
+        b = (dsched_block_t *) pmix_pointer_array_get_item(&cut, m);
+        if (NULL != b) {
+            b->index = pmix_pointer_array_add(&dsched_globals.blocks, b);
+        }
+    }
+    PMIX_DESTRUCT(&cut);
+}
+
 static void pool_done(void)
 {
+    pool_blocks();
     if (0 == dsched_globals.avail.nnodes) {
         pmix_show_help("help-dsched.txt", "no-nodes", true);
     } else {
@@ -433,6 +503,19 @@ static pmix_status_t pool_from_controller(void)
 pmix_status_t dsched_nodes_init(void)
 {
     pmix_status_t rc;
+    char *error = NULL;
+
+    /* the site's resource blocks, which every node is cut into */
+    rc = dsched_blockdefs_parse(dsched_globals.resource_blocks, &dsched_globals.blockdefs,
+                                &error);
+    if (PMIX_SUCCESS != rc) {
+        pmix_show_help("help-dsched.txt", "bad-resource-blocks", true,
+                       (NULL == dsched_globals.resource_blocks) ? "(none)"
+                                                                : dsched_globals.resource_blocks,
+                       (NULL == error) ? PMIx_Error_string(rc) : error);
+        free(error);
+        return DSCHED_ERR_SILENT;
+    }
 
     if (dsched_globals.controller_connected) {
         rc = pool_from_controller();
@@ -448,7 +531,16 @@ pmix_status_t dsched_nodes_init(void)
 static void pool_empty(void)
 {
     dsched_node_t *node;
+    dsched_block_t *b;
     int n;
+
+    for (n = 0; n < dsched_globals.blocks.size; n++) {
+        b = (dsched_block_t *) pmix_pointer_array_get_item(&dsched_globals.blocks, n);
+        if (NULL != b) {
+            pmix_pointer_array_set_item(&dsched_globals.blocks, n, NULL);
+            PMIX_RELEASE(b);
+        }
+    }
 
     for (n = 0; n < dsched_globals.nodes.size; n++) {
         node = (dsched_node_t *) pmix_pointer_array_get_item(&dsched_globals.nodes, n);

@@ -986,6 +986,8 @@ AC_CONFIG_FILES([
     src/tools/dsched/Makefile
     src/tools/dsched_info/Makefile
     src/tools/dsterm/Makefile
+    test/Makefile
+    test/unit/Makefile
 ])
 
 

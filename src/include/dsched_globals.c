@@ -17,6 +17,11 @@ dsched_globals_t dsched_globals = {
     .nodes = PMIX_POINTER_ARRAY_STATIC_INIT,
     .sessions = PMIX_POINTER_ARRAY_STATIC_INIT,
     .topologies = PMIX_POINTER_ARRAY_STATIC_INIT,
+    .blocks = PMIX_POINTER_ARRAY_STATIC_INIT,
+    .blockdefs = PMIX_LIST_STATIC_INIT(dsched_globals.blockdefs),
+    .userdefs = PMIX_LIST_STATIC_INIT(dsched_globals.userdefs),
+    .resource_blocks = NULL,
+    .blocks_span_packages = false,
     .pending = PMIX_LIST_STATIC_INIT(dsched_globals.pending),
     .round_active = false,
     .round_again = false,
@@ -214,6 +219,11 @@ static void dsched_node_construct(dsched_node_t *node)
     node->topology = NULL;
     node->available = NULL;
     node->topodiff = NULL;
+    node->units = NULL;
+    node->nunits = 0;
+    node->nallocated = 0;
+    node->npackages = 0;
+    node->nnuma = 0;
     node->session = NULL;
 
     node->flags = 0;
@@ -222,6 +232,8 @@ static void dsched_node_construct(dsched_node_t *node)
 
 static void dsched_node_destruct(dsched_node_t *node)
 {
+    int n;
+
     if (NULL != node->name) {
         free(node->name);
         node->name = NULL;
@@ -244,6 +256,14 @@ static void dsched_node_destruct(dsched_node_t *node)
     }
     free(node->topodiff);
     node->topodiff = NULL;
+    for (n = 0; NULL != node->units && n < node->nunits; n++) {
+        if (NULL != node->units[n].cpus) {
+            hwloc_bitmap_free(node->units[n].cpus);
+        }
+        free(node->units[n].name);
+    }
+    free(node->units);
+    node->units = NULL;
 
     /* release the attributes */
     PMIX_LIST_DESTRUCT(&node->attributes);
@@ -264,6 +284,9 @@ static void sesscon(dsched_session_t *p)
     PMIX_CONSTRUCT(&p->nodes, pmix_pointer_array_t);
     pmix_pointer_array_init(&p->nodes, DSCHED_GLOBAL_ARRAY_BLOCK_SIZE,
                             DSCHED_GLOBAL_ARRAY_MAX_SIZE, DSCHED_GLOBAL_ARRAY_BLOCK_SIZE);
+    PMIX_CONSTRUCT(&p->blocks, pmix_pointer_array_t);
+    pmix_pointer_array_init(&p->blocks, DSCHED_GLOBAL_ARRAY_BLOCK_SIZE,
+                            DSCHED_GLOBAL_ARRAY_MAX_SIZE, DSCHED_GLOBAL_ARRAY_BLOCK_SIZE);
 }
 static void sessdes(dsched_session_t *p)
 {
@@ -282,6 +305,13 @@ static void sessdes(dsched_session_t *p)
         }
     }
     PMIX_DESTRUCT(&p->nodes);
+    for (n = 0; n < p->blocks.size; n++) {
+        void *b = pmix_pointer_array_get_item(&p->blocks, n);
+        if (NULL != b) {
+            PMIX_RELEASE(b);
+        }
+    }
+    PMIX_DESTRUCT(&p->blocks);
 }
 PMIX_CLASS_INSTANCE(dsched_session_t, pmix_object_t, sesscon, sessdes);
 

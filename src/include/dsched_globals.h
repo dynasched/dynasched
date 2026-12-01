@@ -82,7 +82,7 @@ DSCHED_EXPORT PMIX_CLASS_DECLARATION(dsched_topology_t);
 
 /* An allocation that has been granted, from the grant until the
  * requester releases the last of its nodes */
-typedef struct {
+typedef struct dsched_session_s {
     pmix_object_t super;
     int index;              // in dsched_globals.sessions
     uint32_t session_id;    // PMIX_SESSION_ID
@@ -92,10 +92,70 @@ typedef struct {
     uint32_t uid;           // the requester's, as PMIx established it
     uint32_t gid;
     pmix_pointer_array_t nodes;  // dsched_node_t, each one retained
+    pmix_pointer_array_t blocks; // dsched_block_t granted, each one retained
 } dsched_session_t;
 DSCHED_EXPORT PMIX_CLASS_DECLARATION(dsched_session_t);
 
+/* One resource of a node that a resource block can hold: a core, with the
+ * PUs of it the node offers, or a device - a GPU, a NIC or a block device.
+ * A node's inventory is an array of these, worked out from its topology
+ * (dsched_inventory_build). Read and written only on dsched_globals.evbase. */
 typedef struct {
+    // PMIX_DEVTYPE_CORE, _GPU, _NETWORK (every NIC), or _BLOCK
+    pmix_device_type_t type;
+    // the logical index of the package it is in, or -1 if none or several
+    int package;
+    // the logical index of its NUMA domain, or -1 if none or several
+    int numa;
+    // a core: the PUs of it the node offers, and how many; a device: none
+    hwloc_cpuset_t cpus;
+    int npus;
+    // a device: its PCI bus id, or its OS name when it has no PCI ancestor
+    char *name;
+    // the session holding it, or NULL while it is free. Not a reference
+    struct dsched_session_s *session;
+} dsched_unit_t;
+
+/* A resource block definition: a name, and the resources one block of it
+ * holds as counts of device types. The site's are defined by
+ * dsched_resource_blocks, the one named "mau" being the minimum allocatable
+ * unit; a user's are defined with PMIx_Resource_block() and belong to a
+ * scope - the session, or the tool, that defined them. */
+typedef struct {
+    pmix_list_item_t super;
+    char *name;
+    pmix_resource_unit_t *units;
+    size_t nunits;
+    // NULL for the site's; else whose it is
+    char *scope;
+} dsched_blockdef_t;
+DSCHED_EXPORT PMIX_CLASS_DECLARATION(dsched_blockdef_t);
+
+struct dsched_node_s;
+/* One block: a set of a node's units that is allocated together. Every node
+ * has one block that is the whole node (def NULL); the site's definitions
+ * cut it into others, which overlap it and each other. A block is free when
+ * none of its units is held - and, for the whole node, when the node is not
+ * held either. */
+typedef struct {
+    pmix_object_t super;
+    // in dsched_globals.blocks
+    int index;
+    // its definition, retained - NULL for the whole node
+    dsched_blockdef_t *def;
+    // its node, retained
+    struct dsched_node_s *node;
+    // the package it lies in, or -1 for one that spans packages or none
+    int package;
+    // the units it holds, as indices into its node's inventory
+    int *units;
+    int nunits;
+    // the cpus it counts as: its cores, or the node's slots for the whole node
+    int ncpus;
+} dsched_block_t;
+DSCHED_EXPORT PMIX_CLASS_DECLARATION(dsched_block_t);
+
+typedef struct dsched_node_s {
     /** Base object  */
     pmix_object_t super;
     /* index of this node object in our global array */
@@ -140,6 +200,13 @@ typedef struct {
      * diff XML - a memory size, say. Kept, but nothing reads it yet: memory
      * is not scheduled. NULL when the node is identical to its topology */
     char *topodiff;
+    /* its inventory - empty for a node whose topology we do not have, which
+     * can then be allocated only whole - and how many of it are held */
+    dsched_unit_t *units;
+    int nunits;
+    int nallocated;
+    int npackages;
+    int nnuma;
     /* the allocation the node is in, or NULL if it is free. Read and
      * written only on dsched_globals.evbase. Not a reference: the
      * session holds one on the node, and clears this before it goes */
@@ -361,6 +428,14 @@ typedef struct {
     pmix_pointer_array_t nodes;
     pmix_pointer_array_t sessions;
     pmix_pointer_array_t topologies;
+    // the site's resource block definitions, and the users'
+    pmix_list_t blockdefs;
+    pmix_list_t userdefs;
+    // every block of every node (dsched_block_t)
+    pmix_pointer_array_t blocks;
+    // dsched_resource_blocks, and whether a block may span packages
+    char *resource_blocks;
+    bool blocks_span_packages;
     // allocation requests waiting to be granted, oldest first
     pmix_list_t pending;
     // a scheduling round is running, and another is wanted after it
