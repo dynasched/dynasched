@@ -175,9 +175,9 @@ static void _toolconn(int sd, short args, void *cbdata)
         dsched_globals.controller_connected = true;
         PMIx_Load_procid(&dsched_globals.syscontroller,
                          cd->target.nspace, cd->target.rank);
-        /* we cannot immediately set the system controller to be our
-         * PMIx server as the PMIx library hasn't finished
-         * recording it */
+        /* it cannot be made our PMIx server yet, as the PMIx library
+         * has not finished recording it - that is done once the
+         * connection is answered, below */
     }
 
     /* if the tool doesn't already have a self-assigned name, then
@@ -205,6 +205,12 @@ static void _toolconn(int sd, short args, void *cbdata)
 
     if (NULL != cd->toolcbfunc) {
         cd->toolcbfunc(PMIX_SUCCESS, &cd->target, cd->cbdata);
+    }
+
+    /* a system controller that attached to us becomes our server, so
+     * that we can ask it for its nodes */
+    if (cd->scheduler) {
+        dsched_controller_attached(&cd->target);
     }
     PMIX_RELEASE(cd);
 }

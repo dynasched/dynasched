@@ -220,6 +220,17 @@ attached to:
 The scheduler allocates the nodes the system controller holds, so it
 cannot run without knowing them.
 #
+[controller-nodes-late]
+
+The scheduler could not learn the nodes of a system controller that
+attached to it after it started:
+
+   Controller: %s
+   Reason:     %s
+
+The scheduler still has no nodes to allocate, and refuses every
+allocation request.
+#
 [no-nodes]
 
 The scheduler has no nodes to allocate. Its nodes come from the system

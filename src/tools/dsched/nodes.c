@@ -16,6 +16,12 @@
  * of nodes of its own. Without a controller the pool is empty, and
  * dsched says so.
  *
+ * A controller that attaches after startup - one started after dsched -
+ * gives the pool its nodes then (dsched_nodes_controller_attached). That
+ * happens once: nodes taken from a controller are kept when a controller
+ * attaches again, so a controller that drops and reconnects does not
+ * rebuild the pool.
+ *
  * The pool is built during startup, from dsched_server_init, after we
  * attach to the controller and before our server module is registered.
  * The order matters: a tool that has a server module has its own
@@ -23,7 +29,10 @@
  * registered a PMIX_QUERY_ALLOCATION would come back to us - posted to
  * an event loop that is not running yet - and not reach the
  * controller. Waiting for the answer here parks nothing: the event loop
- * has not started.
+ * has not started. A controller that attaches later is asked once our
+ * module is registered, which a scheduler's PMIx sends to its controller
+ * all the same (PMIX_CAP_SCHED_QUERY_CONTROLLER), and the answer is
+ * taken on our event base.
  */
 
 #include "dsched_config.h"
@@ -39,6 +48,10 @@
 #include "src/include/dsched_constants.h"
 #include "src/include/dsched_globals.h"
 #include "src/tools/dsched/dsched.h"
+
+/* the pool came from a controller - a controller attaching later, the
+ * same one reconnecting or another, does not replace it */
+static bool pool_from_ctrl = false;
 
 /* A host name, as dsched takes one: not empty, and nothing that would
  * make it a login (user@host) or a separator */
@@ -154,21 +167,19 @@ static void pool_done(void)
     }
 }
 
-/* Ask the controller for the nodes in its DVM */
-static pmix_status_t pool_from_controller(void)
+/* Take the nodes of the controller's answer to PMIX_QUERY_ALLOCATION
+ * into the pool. On failure, say so - as fatal at startup, or not when
+ * the controller attached later - and return DSCHED_ERR_SILENT */
+static pmix_status_t take_allocation(pmix_status_t qrc, pmix_info_t *results, size_t nresults,
+                                     bool late)
 {
-    pmix_query_t query;
-    pmix_info_t *results = NULL, *entries;
-    size_t nresults = 0, n, m, nentries;
+    pmix_info_t *entries;
+    size_t n, m, nentries;
     pmix_status_t rc;
     const char *reason = NULL;
 
-    PMIX_QUERY_CONSTRUCT(&query);
-    PMIx_Argv_append_nosize(&query.keys, PMIX_QUERY_ALLOCATION);
-    rc = PMIx_Query_info(&query, 1, &results, &nresults);
-    PMIX_QUERY_DESTRUCT(&query);
-    if (PMIX_SUCCESS != rc && PMIX_ERR_PARTIAL_SUCCESS != rc) {
-        reason = PMIx_Error_string(rc);
+    if (PMIX_SUCCESS != qrc && PMIX_ERR_PARTIAL_SUCCESS != qrc) {
+        reason = PMIx_Error_string(qrc);
     }
     for (n = 0; NULL == reason && n < nresults; n++) {
         if (!PMIX_CHECK_KEY(&results[n], PMIX_QUERY_ALLOCATION)) {
@@ -193,15 +204,37 @@ static pmix_status_t pool_from_controller(void)
         }
         break;
     }
+    if (NULL != reason) {
+        if (late) {
+            pmix_show_help("help-dsched.txt", "controller-nodes-late", true,
+                           PMIX_NAME_PRINT(&dsched_globals.syscontroller), reason);
+        } else {
+            pmix_show_help("help-dsched.txt", "controller-nodes", true,
+                           PMIX_NAME_PRINT(&dsched_globals.syscontroller), reason);
+        }
+        return DSCHED_ERR_SILENT;
+    }
+    pool_from_ctrl = true;
+    return PMIX_SUCCESS;
+}
+
+/* Ask the controller for the nodes in its DVM, at startup */
+static pmix_status_t pool_from_controller(void)
+{
+    pmix_query_t query;
+    pmix_info_t *results = NULL;
+    size_t nresults = 0;
+    pmix_status_t rc;
+
+    PMIX_QUERY_CONSTRUCT(&query);
+    PMIx_Argv_append_nosize(&query.keys, PMIX_QUERY_ALLOCATION);
+    rc = PMIx_Query_info(&query, 1, &results, &nresults);
+    PMIX_QUERY_DESTRUCT(&query);
+    rc = take_allocation(rc, results, nresults, false);
     if (NULL != results) {
         PMIx_Info_free(results, nresults);
     }
-    if (NULL != reason) {
-        pmix_show_help("help-dsched.txt", "controller-nodes", true,
-                       PMIX_NAME_PRINT(&dsched_globals.syscontroller), reason);
-        return DSCHED_ERR_SILENT;
-    }
-    return PMIX_SUCCESS;
+    return rc;
 }
 
 pmix_status_t dsched_nodes_init(void)
@@ -216,4 +249,100 @@ pmix_status_t dsched_nodes_init(void)
     }
     pool_done();
     return PMIX_SUCCESS;
+}
+
+/* take every node out of the pool, and zero the counts */
+static void pool_empty(void)
+{
+    dsched_node_t *node;
+    int n;
+
+    for (n = 0; n < dsched_globals.nodes.size; n++) {
+        node = (dsched_node_t *) pmix_pointer_array_get_item(&dsched_globals.nodes, n);
+        if (NULL != node) {
+            pmix_pointer_array_set_item(&dsched_globals.nodes, n, NULL);
+            PMIX_RELEASE(node);
+        }
+    }
+    dsched_globals.avail.nnodes = 0;
+    dsched_globals.avail.nslots = 0;
+}
+
+/* The controller's answer, on dsched_globals.evbase: its nodes become
+ * the pool, which until now was empty */
+static void ctrl_pool(int sd, short args, void *cbdata)
+{
+    dsched_shift_caddy_t *cd = (dsched_shift_caddy_t *) cbdata;
+    DSCHED_HIDE_UNUSED_PARAMS(sd, args);
+
+    PMIX_ACQUIRE_OBJECT(cd);
+
+    /* another controller's nodes may have been taken while this one
+     * answered */
+    if (!pool_from_ctrl) {
+        if (PMIX_SUCCESS == take_allocation(cd->status, cd->info, cd->ninfo, true)) {
+            pool_done();
+        } else {
+            /* drop whatever was taken before the answer failed */
+            pool_empty();
+        }
+    }
+    if (NULL != cd->info) {
+        PMIx_Info_free(cd->info, cd->ninfo);
+    }
+    PMIX_RELEASE(cd);
+}
+
+/* The controller's answer, on PMIx's progress thread: copy it and shift
+ * it to dsched_globals.evbase */
+static void ctrl_query_cb(pmix_status_t status, pmix_info_t *info, size_t ninfo, void *cbdata,
+                          pmix_release_cbfunc_t release_fn, void *release_cbdata)
+{
+    dsched_shift_caddy_t *cd;
+    size_t n;
+    DSCHED_HIDE_UNUSED_PARAMS(cbdata);
+
+    cd = PMIX_NEW(dsched_shift_caddy_t);
+    cd->status = status;
+    if (NULL != info && 0 < ninfo) {
+        cd->info = PMIx_Info_create(ninfo);
+        if (NULL == cd->info) {
+            cd->status = PMIX_ERR_NOMEM;
+        } else {
+            cd->ninfo = ninfo;
+            for (n = 0; n < ninfo; n++) {
+                PMIx_Info_xfer(&cd->info[n], &info[n]);
+            }
+        }
+    }
+    if (NULL != release_fn) {
+        release_fn(release_cbdata);
+    }
+    DSCHED_THREADSHIFT(cd, dsched_globals.evbase, ctrl_pool);
+}
+
+/* A system controller has attached after startup, and is now our PMIx
+ * server: take its nodes as the pool, unless the pool already came from
+ * a controller. Runs on dsched_globals.evbase. */
+void dsched_nodes_controller_attached(void)
+{
+    pmix_query_t query;
+    pmix_status_t rc;
+
+    if (pool_from_ctrl) {
+        pmix_output_verbose(1, dsched_globals.output,
+                            "%s node pool: keeping the nodes already taken from a system controller",
+                            PMIX_NAME_PRINT(&dsched_globals.myid));
+        return;
+    }
+
+    /* PMIx copies the query, so it need not outlive the call */
+    PMIX_QUERY_CONSTRUCT(&query);
+    PMIx_Argv_append_nosize(&query.keys, PMIX_QUERY_ALLOCATION);
+    rc = PMIx_Query_info_nb(&query, 1, ctrl_query_cb, NULL);
+    PMIX_QUERY_DESTRUCT(&query);
+    if (PMIX_SUCCESS != rc) {
+        pmix_show_help("help-dsched.txt", "controller-nodes-late", true,
+                       PMIX_NAME_PRINT(&dsched_globals.syscontroller), PMIx_Error_string(rc));
+    }
 }

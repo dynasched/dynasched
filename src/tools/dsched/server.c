@@ -70,6 +70,7 @@
 #include "src/util/dsched_error.h"
 #include "src/util/dsched_session_dir.h"
 
+#include "src/runtime/dsched_progress_threads.h"
 #include "src/tools/dsched/dsched.h"
 
 static pmix_status_t client_finalized(const pmix_proc_t *proc, void *server_object,
@@ -180,6 +181,17 @@ static void _lost_tool(int sd, short args, void *cbdata)
 
     /* its requests still waiting for an answer cannot be given one */
     dsched_drop_requests(&cd->target);
+
+    /* the system controller has gone. The pool stays as it is: a
+     * controller that attaches again does not replace it */
+    if (dsched_globals.controller_connected &&
+        PMIx_Check_procid(&cd->target, &dsched_globals.syscontroller)) {
+        dsched_globals.controller_connected = false;
+        pmix_output_verbose(1, dsched_globals.output,
+                            "%s system controller %s has gone",
+                            PMIX_NAME_PRINT(&dsched_globals.myid),
+                            PMIX_NAME_PRINT(&cd->target));
+    }
 
     /* scan the list of attached tools to see if this one is there */
     PMIX_LIST_FOREACH(tl, &dsched_globals.tools, pmix_proclist_t)
@@ -557,6 +569,78 @@ int dsched_server_init(pmix_cli_result_t *results)
     return PMIX_SUCCESS;
 }
 
+/* A system controller that attaches to us after startup connects as a
+ * tool, so it is not yet our server - and only our server can be asked
+ * for its nodes. PMIx_tool_set_server() makes it ours over the same
+ * connection, but it blocks, and nothing may wait on PMIx from
+ * dsched_globals.evbase - so it runs on a thread of its own. It may
+ * wait there: PMIx has not finished recording the controller when the
+ * connection upcall answers, and PMIX_WAIT_FOR_CONNECTION has it retry
+ * until it has. */
+#define DSCHED_ATTACH_THREAD "dsched-attach"
+static dsched_event_base_t *attach_evbase = NULL;
+
+/* back on dsched_globals.evbase, with the outcome */
+static void _controller_set(int sd, short args, void *cbdata)
+{
+    dsched_shift_caddy_t *cd = (dsched_shift_caddy_t *) cbdata;
+    DSCHED_HIDE_UNUSED_PARAMS(sd, args);
+
+    PMIX_ACQUIRE_OBJECT(cd);
+
+    if (PMIX_SUCCESS != cd->status) {
+        pmix_show_help("help-dsched.txt", "controller-nodes-late", true,
+                       PMIX_NAME_PRINT(&cd->target), PMIx_Error_string(cd->status));
+    } else if (dsched_globals.controller_connected &&
+               PMIx_Check_procid(&cd->target, &dsched_globals.syscontroller)) {
+        /* still the controller we were asked to attach to */
+        pmix_output_verbose(1, dsched_globals.output,
+                            "%s attached to system controller %s",
+                            PMIX_NAME_PRINT(&dsched_globals.myid),
+                            PMIX_NAME_PRINT(&cd->target));
+        dsched_nodes_controller_attached();
+    }
+    PMIX_RELEASE(cd);
+}
+
+/* on the attach thread: make the controller our server */
+static void _set_server(int sd, short args, void *cbdata)
+{
+    dsched_shift_caddy_t *cd = (dsched_shift_caddy_t *) cbdata;
+    pmix_info_t info[2];
+    bool wait = true;
+    int timeout = 10;
+    DSCHED_HIDE_UNUSED_PARAMS(sd, args);
+
+    PMIX_ACQUIRE_OBJECT(cd);
+
+    PMIx_Info_load(&info[0], PMIX_WAIT_FOR_CONNECTION, &wait, PMIX_BOOL);
+    PMIx_Info_load(&info[1], PMIX_TIMEOUT, &timeout, PMIX_INT);
+    cd->status = PMIx_tool_set_server(&cd->target, info, 2);
+    PMIx_Info_destruct(&info[0]);
+    PMIx_Info_destruct(&info[1]);
+
+    DSCHED_THREADSHIFT(cd, dsched_globals.evbase, _controller_set);
+}
+
+/* A system controller has attached to us. Runs on dsched_globals.evbase */
+void dsched_controller_attached(const pmix_proc_t *controller)
+{
+    dsched_shift_caddy_t *cd;
+
+    if (NULL == attach_evbase) {
+        attach_evbase = dsched_progress_thread_init(DSCHED_ATTACH_THREAD);
+        if (NULL == attach_evbase) {
+            pmix_show_help("help-dsched.txt", "controller-nodes-late", true,
+                           PMIX_NAME_PRINT(controller), "no thread could be started to attach to it");
+            return;
+        }
+    }
+    cd = PMIX_NEW(dsched_shift_caddy_t);
+    PMIx_Load_procid(&cd->target, controller->nspace, controller->rank);
+    DSCHED_THREADSHIFT(cd, attach_evbase, _set_server);
+}
+
 void dsched_server_finalize(void)
 {
     pmix_status_t rc;
@@ -568,6 +652,12 @@ void dsched_server_finalize(void)
     pmix_output_verbose(2, dsched_globals.pmix_output,
                         "%s Finalizing PMIX server",
                         PMIX_NAME_PRINT(&dsched_globals.myid));
+
+    /* an attach in progress finishes, or times out, before PMIx goes */
+    if (NULL != attach_evbase) {
+        dsched_progress_thread_finalize(DSCHED_ATTACH_THREAD);
+        attach_evbase = NULL;
+    }
 
     rc = PMIx_tool_finalize();
     if (PMIX_SUCCESS != rc) {
