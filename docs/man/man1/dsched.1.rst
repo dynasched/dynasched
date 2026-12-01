@@ -147,8 +147,14 @@ attaches, ``dsched`` takes its nodes then. This happens once: the nodes
 attaches again, so a controller that stops and restarts does not change
 them.
 
-:ref:`dynasched(7) <man7-dynasched>` describes how ``dsched`` allocates
-from the pool.
+With each node the controller reports its topology and the processing
+units it may use there. From them ``dsched`` works out the node's
+inventory - its cores, GPUs, NICs and block devices - and cuts the node
+into the resource blocks the site defines (``dsched_resource_blocks``).
+By default there is one, a whole node.
+
+:ref:`dynasched(7) <man7-dynasched>` describes the resource blocks, and
+how ``dsched`` allocates from the pool.
 
 
 STOPPING DSCHED
