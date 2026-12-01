@@ -31,6 +31,7 @@
 #endif
 
 #include "src/runtime/dsched_progress_threads.h"
+#include "src/runtime/dsched_blocks.h"
 #include "src/mca/dsched/base/base.h"
 #include "src/mca/dsched/dsched.h"
 
@@ -84,7 +85,13 @@ static int finalize(void)
  *    PMIX_ALLOC_NUM_CPUS cpus, if it asks for those alone - filling one
  *    node before the next, so on as few nodes as the blocks allow;
  *  - with neither, every host it names whole, or else one block of the
- *    minimum allocatable unit.
+ *    minimum allocatable unit;
+ *  - PMIX_ALLOC_NUM_BLOCKS blocks of a definition it names
+ *    (PMIX_ALLOC_RES_BLOCK): of the site's, that many of its blocks; of
+ *    the requester's own, as many blocks of the minimum allocatable unit
+ *    as hold that many of its blocks - packed into each as the site's
+ *    blocks are cut, so that one of the requester's blocks never spans
+ *    packages unless the site's may. Only whole blocks are granted.
  *
  * With the default unit - a whole node, counted by its slots - that is
  * the whole-node scheduling dsched has always done.
@@ -94,7 +101,8 @@ static int finalize(void)
  *
  * This runs on the component's own thread, and reads only the round's
  * snapshot: the pool and its blocks as they were when the round began,
- * and the queue.
+ * and the queue - and, to fit a requester's blocks, which units each
+ * block holds, which does not change once the pool is built.
  */
 
 /* the name a host is known by in the pool: our own host by our own name */
@@ -197,6 +205,43 @@ static pmix_status_t choose(dsched_req_t *req, dsched_meta_t *mt, bool onlyfree,
         free(ok);
         free(cand);
         return rc;
+    }
+
+    if (NULL != req->rbdef) {
+        /* blocks of a definition: the site's own, or the requester's,
+         * translated into whole blocks of the minimum allocatable unit */
+        bool users = (NULL != req->rbdef->scope);
+        uint64_t placed = 0;
+        int fit;
+
+        for (n = 0; n < mt->nblocks && placed < req->nblocks; n++) {
+            if (!ok[mt->blocks[n].node] || (onlyfree && !mt->blocks[n].free)) {
+                continue;
+            }
+            if (!users) {
+                if (mt->blocks[n].block->def == req->rbdef) {
+                    picks[(*npicks)++] = n;
+                    ++placed;
+                }
+                continue;
+            }
+            if (!mt->blocks[n].mau) {
+                continue;
+            }
+            fit = dsched_blocks_fit(mt->blocks[n].block, req->rbdef,
+                                    dsched_globals.blocks_span_packages);
+            if (0 < fit) {
+                picks[(*npicks)++] = n;
+                placed += (uint64_t) fit;
+            }
+        }
+        free(ok);
+        free(cand);
+        if (placed < req->nblocks) {
+            *npicks = 0;
+            return PMIX_ERR_OUT_OF_RESOURCE;
+        }
+        return PMIX_SUCCESS;
     }
 
     if (NULL != req->nodes_wanted && 0 == need_nodes && 0 == need_cpus) {

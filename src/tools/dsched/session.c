@@ -15,7 +15,95 @@
 
 #include "src/event/event-internal.h"
 #include "src/mca/dmeta/base/base.h"
+#include "src/runtime/dsched_blocks.h"
 #include "src/tools/dsched/dsched.h"
+
+#include <unistd.h>
+
+/* A directive dsched accepts but does not act on yet: say so, so that a
+ * requester looking at our output knows it was not ignored by mistake */
+static void not_acted_on(const pmix_info_t *info)
+{
+    pmix_output_verbose(1, dsched_globals.output,
+                        "%s request directive %s is accepted but not acted on yet",
+                        PMIX_NAME_PRINT(&dsched_globals.myid), info->key);
+}
+
+/* May the process that handed us a request speak for whoever it names as
+ * the requester? Root and our own user may, and so may our system
+ * controller, which passes on its users' requests */
+static bool relay_trusted(const dsched_req_t *req)
+{
+    if (req->have_uid && (0 == req->uid || (uint32_t) geteuid() == req->uid)) {
+        return true;
+    }
+    return dsched_globals.controller_connected &&
+           PMIx_Check_procid(&req->client, &dsched_globals.syscontroller);
+}
+
+/* The definition a request's PMIX_ALLOC_RES_BLOCK names: the site's, or
+ * one of the requester's own - in the session the request names, else the
+ * requester's */
+static dsched_blockdef_t *find_def(dsched_req_t *req)
+{
+    dsched_blockdef_t *def;
+
+    def = dsched_blockdef_find(&dsched_globals.blockdefs, req->rblock, NULL);
+    if (NULL == def && NULL != req->scope) {
+        def = dsched_blockdef_find(&dsched_globals.userdefs, req->rblock, req->scope);
+    }
+    if (NULL == def) {
+        def = dsched_blockdef_find(&dsched_globals.userdefs, req->rblock,
+                                   req->requestor.nspace);
+    }
+    return def;
+}
+
+/* A request that repeats one already made - the same user, and the same
+ * PMIX_ALLOC_REQ_ID - is that request: a retry, say, by a requester that
+ * could not tell whether it was heard. It is never granted twice. If the
+ * first was granted, the repeat is given its answer now; if it is still
+ * waiting, the repeat waits with it and is answered as it is. True if
+ * req was taken care of so. */
+static bool repeated(dsched_req_t *req)
+{
+    dsched_session_t *session;
+    dsched_req_t *first;
+    dsched_req_item_t *item;
+    int n;
+
+    if (PMIX_ALLOC_NEW != req->directive || NULL == req->user_refid || !req->have_uid) {
+        return false;
+    }
+    for (n = 0; n < dsched_globals.sessions.size; n++) {
+        session = (dsched_session_t *) pmix_pointer_array_get_item(&dsched_globals.sessions, n);
+        if (NULL != session && NULL != session->user_refid && session->uid == req->uid &&
+            0 == strcmp(session->user_refid, req->user_refid)) {
+            pmix_output_verbose(1, dsched_globals.output,
+                                "%s request %s from %s repeats one already granted (%s)",
+                                PMIX_NAME_PRINT(&dsched_globals.myid), req->user_refid,
+                                PMIX_NAME_PRINT(&req->requestor), session->alloc_refid);
+            dsched_reply(req, PMIX_SUCCESS, dsched_grant_info(session, req));
+            PMIX_RELEASE(req);
+            return true;
+        }
+    }
+    PMIX_LIST_FOREACH (first, &dsched_globals.pending, dsched_req_t) {
+        if (PMIX_ALLOC_NEW == first->directive && NULL != first->user_refid &&
+            first->have_uid && first->uid == req->uid &&
+            0 == strcmp(first->user_refid, req->user_refid)) {
+            pmix_output_verbose(1, dsched_globals.output,
+                                "%s request %s from %s repeats one still waiting",
+                                PMIX_NAME_PRINT(&dsched_globals.myid), req->user_refid,
+                                PMIX_NAME_PRINT(&req->requestor));
+            item = PMIX_NEW(dsched_req_item_t);
+            item->req = req;  // the item takes the reference we were created with
+            pmix_list_append(&first->followers, &item->super);
+            return true;
+        }
+    }
+    return false;
+}
 
 /* A directive that names a string is copied only if it carries one: any
  * other type, or a string with no value, is refused as an error in the
@@ -59,7 +147,8 @@ static void request_init(int fd, short args, void *cbdata)
     size_t n;
     uint64_t u64;
     pmix_status_t rc, rcerr = PMIX_SUCCESS;
-    bool notwaiting = false;
+    bool notwaiting = false, have_ouid = false, unplaceable = false;
+    uint32_t ouid = 0, ogid = 0;
     DSCHED_HIDE_UNUSED_PARAMS(fd, args);
 
     pmix_output_verbose(2, dsched_globals.pmix_output,
@@ -134,9 +223,41 @@ static void request_init(int fd, short args, void *cbdata)
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_NUM_CPU_LIST)) {
             take_string(&req->data[n], &req->ncpulist, &rcerr);
+            unplaceable = true;
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_CPU_LIST)) {
             take_string(&req->data[n], &req->cpulist, &rcerr);
+            unplaceable = true;
+
+        } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_RES_BLOCK)) {
+            take_string(&req->data[n], &req->rblock, &rcerr);
+
+        } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_NUM_BLOCKS)) {
+            rc = PMIx_Value_get_number(&req->data[n].value, &req->nblocks, PMIX_UINT64);
+            if (PMIX_SUCCESS != rc || 0 == req->nblocks) {
+                if (PMIX_SUCCESS == rcerr) {
+                    rcerr = PMIX_ERR_BAD_PARAM;
+                }
+            }
+
+        } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_REQUESTOR)) {
+            /* whom a controller passes the request on for */
+            if (PMIX_PROC != req->data[n].value.type || NULL == req->data[n].value.data.proc) {
+                if (PMIX_SUCCESS == rcerr) {
+                    rcerr = PMIX_ERR_BAD_PARAM;
+                }
+            } else {
+                PMIx_Load_procid(&req->requestor, req->data[n].value.data.proc->nspace,
+                                 req->data[n].value.data.proc->rank);
+            }
+
+        } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ORIGIN_USERID)) {
+            if (PMIX_SUCCESS == PMIx_Value_get_number(&req->data[n].value, &ouid, PMIX_UINT32)) {
+                have_ouid = true;
+            }
+
+        } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ORIGIN_GRPID)) {
+            (void) PMIx_Value_get_number(&req->data[n].value, &ogid, PMIX_UINT32);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_MEM_SIZE)) {
             rc = PMIx_Value_get_number(&req->data[n].value, &req->memsize, PMIX_FLOAT);
@@ -149,36 +270,47 @@ static void request_init(int fd, short args, void *cbdata)
                 // continue processing as we may need some of the info
                 // when reporting back the error
             }
+            unplaceable = true;
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_TIME)) {
             take_string(&req->data[n], &req->time, &rcerr);
+            not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_QUEUE)) {
             take_string(&req->data[n], &req->queue, &rcerr);
+            not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_PREEMPTIBLE)) {
             req->preemptible = PMIx_Value_true(&req->data[n].value);
+            not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_LEND)) {
             take_string(&req->data[n], &req->lend, &rcerr);
+            not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_IMAGE)) {
             take_string(&req->data[n], &req->image, &rcerr);
+            not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_WAIT_ALL_NODES)) {
             req->waitall = PMIx_Value_true(&req->data[n].value);
+            not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_SHARE)) {
             req->share = PMIx_Value_true(&req->data[n].value);
+            not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_NOSHELL)) {
             req->noshell = PMIx_Value_true(&req->data[n].value);
+            not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_DEPENDENCY)) {
             take_string(&req->data[n], &req->dependency, &rcerr);
+            not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_BEGIN)) {
             take_string(&req->data[n], &req->begintime, &rcerr);
+            not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_NOT_WAITING)) {
             notwaiting = true;
@@ -217,6 +349,54 @@ static void request_init(int fd, short args, void *cbdata)
         rcerr = PMIX_ERR_BAD_PARAM;
     }
 
+    /* the requester, as its controller says, if we may believe it - else
+     * whoever handed us the request */
+    if (have_ouid && relay_trusted(req)) {
+        req->uid = ouid;
+        req->gid = ogid;
+        req->have_uid = true;
+    }
+
+    /* resources we cannot place yet are refused, not silently ignored */
+    if (PMIX_SUCCESS == rcerr && unplaceable) {
+        pmix_output_verbose(1, dsched_globals.output,
+                            "%s refusing a request from %s: it names specific cpus or memory, "
+                            "which are not scheduled yet",
+                            PMIX_NAME_PRINT(&dsched_globals.myid),
+                            PMIX_NAME_PRINT(&req->requestor));
+        rcerr = PMIX_ERR_NOT_SUPPORTED;
+    }
+
+    /* blocks: how many of which definition. A request for blocks says
+     * what it wants in blocks, not also in nodes or cpus */
+    if (PMIX_SUCCESS == rcerr && PMIX_ALLOC_NEW == req->directive) {
+        if (0 < req->nblocks && NULL == req->rblock) {
+            rcerr = PMIX_ERR_BAD_PARAM;
+        } else if (NULL != req->rblock) {
+            if (0 < req->num_nodes || 0 < req->num_cpus) {
+                rcerr = PMIX_ERR_BAD_PARAM;
+            } else {
+                if (0 == req->nblocks) {
+                    req->nblocks = 1;
+                }
+                if (NULL != req->alloc_refid) {
+                    req->scope = strdup(req->alloc_refid);
+                }
+                req->rbdef = find_def(req);
+                if (NULL == req->rbdef) {
+                    pmix_output_verbose(1, dsched_globals.output,
+                                        "%s request from %s names resource block %s, which "
+                                        "is not defined",
+                                        PMIX_NAME_PRINT(&dsched_globals.myid),
+                                        PMIX_NAME_PRINT(&req->requestor), req->rblock);
+                    rcerr = PMIX_ERR_NOT_FOUND;
+                } else {
+                    PMIX_RETAIN(req->rbdef);
+                }
+            }
+        }
+    }
+
     if (PMIX_SUCCESS != rcerr) {
         // inform them of the error, regardless of waiting or not
         dsched_reply(req, rcerr, NULL);
@@ -227,6 +407,9 @@ static void request_init(int fd, short args, void *cbdata)
 
     switch (req->directive) {
     case PMIX_ALLOC_NEW:
+        if (repeated(req)) {
+            return;
+        }
         /* queue it - the queue holds the reference we were created
          * with - and if they are waiting, answer when it is decided */
         pmix_list_append(&dsched_globals.pending, &req->super);
@@ -271,6 +454,7 @@ pmix_status_t dsched_alloc_fn(const pmix_proc_t *client,
 
     req = PMIX_NEW(dsched_req_t);
     PMIx_Load_procid(&req->requestor, client->nspace, client->rank);
+    PMIx_Load_procid(&req->client, client->nspace, client->rank);
     req->directive = directive;
     req->data = (pmix_info_t *) data;
     req->ndata = ndata;

@@ -418,6 +418,12 @@ static void req_con(dsched_req_t *p)
     p->allocation = NULL;
     p->nodes_wanted = NULL;
     p->nodes_excluded = NULL;
+    PMIx_Load_procid(&p->client, NULL, PMIX_RANK_INVALID);
+    p->rblock = NULL;
+    p->nblocks = 0;
+    p->rbdef = NULL;
+    p->scope = NULL;
+    PMIX_CONSTRUCT(&p->followers, pmix_list_t);
     p->uid = 0;
     p->gid = 0;
     p->have_uid = false;
@@ -469,6 +475,12 @@ static void req_des(dsched_req_t *p)
     }
     PMIx_Argv_free(p->nodes_wanted);
     PMIx_Argv_free(p->nodes_excluded);
+    free(p->rblock);
+    free(p->scope);
+    if (NULL != p->rbdef) {
+        PMIX_RELEASE(p->rbdef);
+    }
+    PMIX_LIST_DESTRUCT(&p->followers);
     /* a request that was refused, or not yet scheduled, holds none */
     if (NULL != p->allocation) {
         PMIX_RELEASE(p->allocation);
