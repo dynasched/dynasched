@@ -26,6 +26,8 @@ Table of contents
 
    overview.rst
    quickstart.rst
+   installing-dsched/index.rst
+   running-with-prrte.rst
    developers/index.rst
    contributing.rst
    code-of-conduct.rst
@@ -33,6 +35,5 @@ Table of contents
    license.rst
    getting-help.rst
    related-work.rst
-   installing-dsched/index.rst
    mca.rst
    man/index.rst

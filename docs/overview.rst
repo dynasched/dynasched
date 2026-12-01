@@ -303,13 +303,14 @@ as the work it describes is done.
 
 * :ref:`label-quickstart`
 * :doc:`installing-dsched/index`
+* :ref:`label-running-with-prrte`
 * :doc:`getting-help`
 * :ref:`label-related-work`
 
 **Site administrators**
 
-* Deploying ``dsched`` with a backbone, including the PRRTE
-  configuration it needs *(planned)*
+* Deploying ``dsched`` with a backbone *(planned)*; for PRRTE, see
+  :ref:`label-running-with-prrte`
 * Running privileged, and security *(planned)*
 * Expressing site policy *(planned)*
 * Metrics and the site's objective *(planned)*
