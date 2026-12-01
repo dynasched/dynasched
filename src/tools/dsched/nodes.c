@@ -16,6 +16,13 @@
  * of nodes of its own. Without a controller the pool is empty, and
  * dsched says so.
  *
+ * With each node the controller reports its topology, as an index into
+ * the topologies it sends once each (PMIX_TOPOLOGY_INFO); the PUs the
+ * node offers (PMIX_AVAIL_CPUSET); and how it differs from that topology
+ * (PMIX_TOPOLOGY_DIFF). A controller that sends topologies the older way,
+ * as bare PMIX_HWLOC_XML_V2 strings, has them matched to their index by
+ * position, which is what that form meant.
+ *
  * A controller that attaches after startup - one started after dsched -
  * gives the pool its nodes then (dsched_nodes_controller_attached). That
  * happens once: nodes taken from a controller are kept when a controller
@@ -53,6 +60,110 @@
  * same one reconnecting or another, does not replace it */
 static bool pool_from_ctrl = false;
 
+/* The most topologies an answer may index. A controller sends one for each
+ * distinct kind of node, and an index past this is not one we will size an
+ * array for */
+#define DSCHED_MAX_TOPOLOGY_INDEX 65535
+
+/* Record a topology the controller sent, under the index its nodes name it
+ * by - a copy of src, or else loaded from xml. Loaded as PMIx loads one it
+ * unpacks: keeping the PUs a cgroup denies (they are told apart by the
+ * allowed set) and the I/O devices that matter, the GPUs and NICs among
+ * them */
+static pmix_status_t topology_add(int index, hwloc_topology_t src, const char *xml)
+{
+    dsched_topology_t *t;
+
+    if (0 > index || DSCHED_MAX_TOPOLOGY_INDEX < index ||
+        NULL != pmix_pointer_array_get_item(&dsched_globals.topologies, index)) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    t = PMIX_NEW(dsched_topology_t);
+    if (NULL == t) {
+        return PMIX_ERR_NOMEM;
+    }
+    t->index = index;
+    if (NULL != src) {
+        if (0 != hwloc_topology_dup(&t->topo, src)) {
+            t->topo = NULL;
+            PMIX_RELEASE(t);
+            return PMIX_ERR_NOMEM;
+        }
+    } else {
+        if (0 != hwloc_topology_init(&t->topo)) {
+            t->topo = NULL;
+            PMIX_RELEASE(t);
+            return PMIX_ERR_NOMEM;
+        }
+        if (0 != hwloc_topology_set_xmlbuffer(t->topo, xml, (int) strlen(xml) + 1) ||
+            0 != hwloc_topology_set_io_types_filter(t->topo, HWLOC_TYPE_FILTER_KEEP_IMPORTANT) ||
+            0 != hwloc_topology_set_flags(t->topo, HWLOC_TOPOLOGY_FLAG_INCLUDE_DISALLOWED |
+                                                       HWLOC_TOPOLOGY_FLAG_IMPORT_SUPPORT) ||
+            0 != hwloc_topology_load(t->topo)) {
+            PMIX_RELEASE(t);
+            return PMIX_ERR_BAD_PARAM;
+        }
+    }
+    if (0 != pmix_pointer_array_set_item(&dsched_globals.topologies, index, t)) {
+        PMIX_RELEASE(t);
+        return PMIX_ERR_NOMEM;
+    }
+    return PMIX_SUCCESS;
+}
+
+/* One PMIX_TOPOLOGY_INFO entry of the controller's answer: the topology
+ * (PMIX_TOPOLOGY2) and the index its nodes name it by */
+static pmix_status_t take_topology(const pmix_value_t *val)
+{
+    pmix_info_t *info;
+    size_t n, ninfo;
+    int index = -1;
+    bool have_index = false;
+    pmix_topology_t *topo = NULL;
+
+    if (PMIX_DATA_ARRAY != val->type || NULL == val->data.darray ||
+        PMIX_INFO != val->data.darray->type) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    info = (pmix_info_t *) val->data.darray->array;
+    ninfo = val->data.darray->size;
+    for (n = 0; NULL != info && n < ninfo; n++) {
+        if (PMIX_CHECK_KEY(&info[n], PMIX_TOPOLOGY_INDEX)) {
+            if (PMIX_SUCCESS != PMIx_Value_get_number(&info[n].value, &index, PMIX_INT)) {
+                return PMIX_ERR_BAD_PARAM;
+            }
+            have_index = true;
+        } else if (PMIX_CHECK_KEY(&info[n], PMIX_TOPOLOGY2)) {
+            if (PMIX_TOPO != info[n].value.type || NULL == info[n].value.data.topo ||
+                NULL == info[n].value.data.topo->source ||
+                0 != strncmp(info[n].value.data.topo->source, "hwloc", 5) ||
+                NULL == info[n].value.data.topo->topology) {
+                return PMIX_ERR_BAD_PARAM;
+            }
+            topo = info[n].value.data.topo;
+        }
+    }
+    if (!have_index || NULL == topo) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    return topology_add(index, (hwloc_topology_t) topo->topology, NULL);
+}
+
+/* the topologies the pool came with - dropped with the pool */
+static void topologies_empty(void)
+{
+    dsched_topology_t *t;
+    int n;
+
+    for (n = 0; n < dsched_globals.topologies.size; n++) {
+        t = (dsched_topology_t *) pmix_pointer_array_get_item(&dsched_globals.topologies, n);
+        if (NULL != t) {
+            pmix_pointer_array_set_item(&dsched_globals.topologies, n, NULL);
+            PMIX_RELEASE(t);
+        }
+    }
+}
+
 /* A host name, as dsched takes one: not empty, and nothing that would
  * make it a login (user@host) or a separator */
 static bool good_name(const char *name)
@@ -64,7 +175,8 @@ static bool good_name(const char *name)
 }
 
 /* Add one node to the pool */
-static pmix_status_t pool_add(const char *name, char **aliases, int slots)
+static pmix_status_t pool_add(const char *name, char **aliases, int slots,
+                              dsched_node_t **added)
 {
     dsched_node_t *node;
 
@@ -96,6 +208,7 @@ static pmix_status_t pool_add(const char *name, char **aliases, int slots)
                         "%s node pool: %s with %d slot%s",
                         PMIX_NAME_PRINT(&dsched_globals.myid), name, slots,
                         (1 == slots) ? "" : "s");
+    *added = node;
     return PMIX_SUCCESS;
 }
 
@@ -104,12 +217,14 @@ static pmix_status_t take_controller_node(const pmix_value_t *val)
 {
     pmix_info_t *info;
     size_t n, ninfo;
-    const char *name = NULL;
+    const char *name = NULL, *avail = NULL, *diff = NULL;
     char **aliases = NULL;
     uint32_t nslots = 0;
-    bool have_slots = false;
-    int slots;
+    bool have_slots = false, have_topo = false;
+    int slots, topo = -1;
     pmix_status_t rc;
+    dsched_node_t *node;
+    dsched_topology_t *t;
 
     if (PMIX_DATA_ARRAY != val->type || NULL == val->data.darray ||
         PMIX_INFO != val->data.darray->type) {
@@ -135,6 +250,24 @@ static pmix_status_t take_controller_node(const pmix_value_t *val)
                 return PMIX_ERR_BAD_PARAM;
             }
             have_slots = true;
+        } else if (PMIX_CHECK_KEY(&info[n], PMIX_TOPOLOGY_INDEX)) {
+            if (PMIX_SUCCESS != PMIx_Value_get_number(&info[n].value, &topo, PMIX_INT)) {
+                PMIx_Argv_free(aliases);
+                return PMIX_ERR_BAD_PARAM;
+            }
+            have_topo = true;
+        } else if (PMIX_CHECK_KEY(&info[n], PMIX_AVAIL_CPUSET)) {
+            if (PMIX_STRING != info[n].value.type || NULL == info[n].value.data.string) {
+                PMIx_Argv_free(aliases);
+                return PMIX_ERR_BAD_PARAM;
+            }
+            avail = info[n].value.data.string;
+        } else if (PMIX_CHECK_KEY(&info[n], PMIX_TOPOLOGY_DIFF)) {
+            if (PMIX_STRING != info[n].value.type || NULL == info[n].value.data.string) {
+                PMIx_Argv_free(aliases);
+                return PMIX_ERR_BAD_PARAM;
+            }
+            diff = info[n].value.data.string;
         }
     }
     if (NULL == name || !good_name(name)) {
@@ -150,9 +283,47 @@ static pmix_status_t take_controller_node(const pmix_value_t *val)
         return PMIX_SUCCESS;
     }
     slots = (INT_MAX < nslots) ? INT_MAX : (int) nslots;
-    rc = pool_add(name, aliases, slots);
+    rc = pool_add(name, aliases, slots, &node);
     PMIx_Argv_free(aliases);
-    return rc;
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+
+    /* what it is made of. A node whose topology we were not sent can still
+     * be allocated whole, so that is said and not refused */
+    if (have_topo) {
+        t = (dsched_topology_t *) pmix_pointer_array_get_item(&dsched_globals.topologies, topo);
+        if (NULL == t) {
+            pmix_output_verbose(1, dsched_globals.output,
+                                "%s node pool: %s names topology %d, which was not sent",
+                                PMIX_NAME_PRINT(&dsched_globals.myid), name, topo);
+        } else {
+            PMIX_RETAIN(t);
+            node->topology = t;
+        }
+    }
+    if (NULL != avail) {
+        node->available = hwloc_bitmap_alloc();
+        if (NULL == node->available) {
+            return PMIX_ERR_NOMEM;
+        }
+        if (0 != hwloc_bitmap_list_sscanf(node->available, avail)) {
+            return PMIX_ERR_BAD_PARAM;
+        }
+    }
+    if (NULL != diff) {
+        node->topodiff = strdup(diff);
+        if (NULL == node->topodiff) {
+            return PMIX_ERR_NOMEM;
+        }
+    }
+    pmix_output_verbose(2, dsched_globals.output,
+                        "%s node pool: %s has topology %d, PUs %s%s",
+                        PMIX_NAME_PRINT(&dsched_globals.myid), name,
+                        (NULL == node->topology) ? -1 : node->topology->index,
+                        (NULL == avail) ? "(all allowed)" : avail,
+                        (NULL == diff) ? "" : ", and differs from its topology");
+    return PMIX_SUCCESS;
 }
 
 static void pool_done(void)
@@ -174,7 +345,7 @@ static pmix_status_t take_allocation(pmix_status_t qrc, pmix_info_t *results, si
                                      bool late)
 {
     pmix_info_t *entries;
-    size_t n, m, nentries;
+    size_t n, m, k, nentries, ninfo;
     pmix_status_t rc;
     const char *reason = NULL;
 
@@ -192,9 +363,31 @@ static pmix_status_t take_allocation(pmix_status_t qrc, pmix_info_t *results, si
         }
         entries = (pmix_info_t *) results[n].value.data.darray->array;
         nentries = results[n].value.data.darray->size;
+        /* the topologies first - they follow the nodes that name them */
         rc = PMIX_SUCCESS;
+        ninfo = 0;
         for (m = 0; PMIX_SUCCESS == rc && NULL != entries && m < nentries; m++) {
-            // the topologies that follow the nodes are not used yet
+            if (PMIX_CHECK_KEY(&entries[m], PMIX_TOPOLOGY_INFO)) {
+                rc = take_topology(&entries[m].value);
+                ++ninfo;
+            }
+        }
+        /* the older form, if that is what we were sent: by position */
+        for (m = 0, k = 0; 0 == ninfo && PMIX_SUCCESS == rc && NULL != entries && m < nentries;
+             m++) {
+            if (PMIX_CHECK_KEY(&entries[m], PMIX_HWLOC_XML_V2)) {
+                if (PMIX_STRING != entries[m].value.type || NULL == entries[m].value.data.string) {
+                    rc = PMIX_ERR_BAD_PARAM;
+                } else {
+                    rc = topology_add(k++, NULL, entries[m].value.data.string);
+                }
+            }
+        }
+        if (PMIX_SUCCESS != rc) {
+            reason = "its description of a topology could not be read";
+            break;
+        }
+        for (m = 0; PMIX_SUCCESS == rc && NULL != entries && m < nentries; m++) {
             if (PMIX_CHECK_KEY(&entries[m], PMIX_NODE_INFO)) {
                 rc = take_controller_node(&entries[m].value);
             }
@@ -266,6 +459,7 @@ static void pool_empty(void)
     }
     dsched_globals.avail.nnodes = 0;
     dsched_globals.avail.nslots = 0;
+    topologies_empty();
 }
 
 /* The controller's answer, on dsched_globals.evbase: its nodes become

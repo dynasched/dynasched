@@ -129,8 +129,17 @@ typedef struct {
         specified limit.  For example, if we have two processors, we
         may want to allow up to four processes but no more. */
     int32_t slots_max;
-    /* system topology for this node */
+    /* system topology for this node, as the controller reported it - shared
+     * by every node of the same structure, and retained */
     dsched_topology_t *topology;
+    /* the PUs the controller says this node offers (PMIX_AVAIL_CPUSET): its
+     * topology's allowed PUs, narrowed by anything the controller was told
+     * not to use. NULL until known, which means all the allowed PUs */
+    hwloc_cpuset_t available;
+    /* how the node differs from its topology (PMIX_TOPOLOGY_DIFF), as hwloc
+     * diff XML - a memory size, say. Kept, but nothing reads it yet: memory
+     * is not scheduled. NULL when the node is identical to its topology */
+    char *topodiff;
     /* the allocation the node is in, or NULL if it is free. Read and
      * written only on dsched_globals.evbase. Not a reference: the
      * session holds one on the node, and clears this before it goes */

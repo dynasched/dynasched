@@ -246,6 +246,19 @@ AC_DEFUN([DSCHED_CHECK_PMIX],[
                          AC_MSG_WARN([with the required capability.])
                          AC_MSG_ERROR([Cannot continue.])])
 
+    AC_MSG_CHECKING([for PMIx node-resource attributes])
+    DSCHED_CHECK_PMIX_CAP([NODE_RESOURCES],
+                        [AC_MSG_RESULT([yes])],
+                        [AC_MSG_RESULT([no])
+                         AC_MSG_WARN([Your PMIx version does not include the])
+                         AC_MSG_WARN([PMIX_CAP_NODE_RESOURCES capability flag.])
+                         AC_MSG_WARN([DynaSched requires it to learn what each node offers])
+                         AC_MSG_WARN([(PMIX_AVAIL_CPUSET, PMIX_TOPOLOGY_INFO) and to say what])
+                         AC_MSG_WARN([it granted on each (PMIX_ALLOC_NODE_RESOURCES).])
+                         AC_MSG_WARN([Please point us to a PMIx installation])
+                         AC_MSG_WARN([with the required capability.])
+                         AC_MSG_ERROR([Cannot continue.])])
+
     AC_MSG_CHECKING([for LTO compatibility])
     DSCHED_CHECK_PMIX_CAP([LTO],
                         [DSCHED_PMIX_LTO_CAPABILITY=1
