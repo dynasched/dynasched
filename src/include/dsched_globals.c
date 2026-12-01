@@ -44,8 +44,7 @@ dsched_globals_t dsched_globals = {
     .progress_thread_cpus = NULL,
     .bind_progress_thread_reqd = false,
     .keep_fqdn_hostnames = false,
-    .strip_prefixes = NULL,
-    .default_hosts = NULL
+    .strip_prefixes = NULL
 };
 
 #if DSCHED_PICKY_COMPILERS

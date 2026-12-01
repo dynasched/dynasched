@@ -71,12 +71,11 @@ finds on the local host. A system controller started after ``dsched``
 connects to it instead. Either way, ``dsched`` and the controller each
 know the other once both are up.
 
-The nodes ``dsched`` allocates are the controller's, when it attached to
-one at startup: it asks the controller for the nodes in its DVM, with
-their slots. Without a controller they are the hosts its ``--hostfile``
-and ``--host`` options name, or failing those the
-``dsched_default_hosts`` MCA parameter. :ref:`dsched(1) <man1-dsched>`
-describes how the pool is built; it does not change after startup.
+The nodes ``dsched`` allocates are the controller's: it asks the
+controller for the nodes in its DVM, with their slots. ``dsched`` has
+no source of nodes of its own - the backbone owns the inventory - so
+without a controller it has none. :ref:`dsched(1) <man1-dsched>`
+describes how the pool is built.
 
 A PRRTE DVM uses ``dsched`` for its allocations when it is started with
 ``ras_pmix_system_scheduler`` set, and grants them to its jobs only in
@@ -282,11 +281,6 @@ These are the parameters most often wanted:
 ``dsched_tmpdir``
    The root of ``dsched``'s session directory tree, in which PMIx also
    makes its socket. ``dsched --tmpdir`` sets it.
-
-``dsched_default_hosts``
-   The hosts to allocate, in ``--host`` form (``host[:slots],...``),
-   when there is neither a system controller nor a ``--hostfile`` or
-   ``--host``.
 
 ``dsched_verbose``
    The verbosity of ``dsched``'s own output. ``dsched -v`` sets 5 and

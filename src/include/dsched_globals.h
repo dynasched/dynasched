@@ -385,8 +385,6 @@ typedef struct {
     bool bind_progress_thread_reqd;
     bool keep_fqdn_hostnames;
     char *strip_prefixes;
-    // the hosts, in --host format, to allocate when nothing else names any
-    char *default_hosts;
 } dsched_globals_t;
 DSCHED_EXPORT extern dsched_globals_t dsched_globals;
 
