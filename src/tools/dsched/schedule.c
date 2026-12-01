@@ -11,10 +11,11 @@
  * Scheduling rounds, and what they grant.
  *
  * Allocation requests wait on dsched_globals.pending, oldest first. A
- * round hands the schedulers a snapshot of the pool and of that queue;
- * they propose, the meta component chooses one proposal, and the round
- * applies it here: a grant takes the nodes and answers the requester
- * with them, and a refusal answers it with the reason. A round that did
+ * round hands the schedulers a snapshot of the pool, its resource blocks
+ * and that queue; they propose, the meta component chooses one proposal,
+ * and the round applies it here: a grant takes the blocks and answers the
+ * requester with them, node by node, and a refusal answers it with the
+ * reason. A round that did
  * either runs another, since the next request may now be decided too.
  * Only one round runs at a time, so a proposal is always made from the
  * state it is applied to.
@@ -33,6 +34,7 @@
 #include "src/util/pmix_printf.h"
 
 #include "src/mca/dmeta/base/base.h"
+#include "src/runtime/dsched_blocks.h"
 #include "src/tools/dsched/dsched.h"
 
 static void reply_release(void *cbdata)
@@ -89,25 +91,179 @@ static void dequeue(dsched_req_t *req)
     }
 }
 
-/* Apply a grant: the request gets the proposal's nodes. Returns false,
+/* Does a block take its whole node - so that, held, it holds the node? */
+static bool takes_node(const dsched_block_t *b)
+{
+    return NULL == b->def || PMIX_DEVTYPE_NODE == b->def->units[0].type;
+}
+
+/* Hold a block for a session, or let it go */
+static void hold(dsched_block_t *b, dsched_session_t *session)
+{
+    dsched_node_t *node = b->node;
+    int n;
+
+    for (n = 0; n < b->nunits; n++) {
+        if (NULL == node->units[b->units[n]].session) {
+            node->units[b->units[n]].session = session;
+            node->nallocated++;
+        }
+    }
+    if (takes_node(b)) {
+        node->session = session;
+    }
+}
+
+static void let_go(dsched_block_t *b, dsched_session_t *session)
+{
+    dsched_node_t *node = b->node;
+    int n;
+
+    for (n = 0; n < b->nunits; n++) {
+        if (session == node->units[b->units[n]].session) {
+            node->units[b->units[n]].session = NULL;
+            node->nallocated--;
+        }
+    }
+    if (session == node->session) {
+        node->session = NULL;
+    }
+}
+
+/* What a session was granted on one node, as a PMIX_NODE_INFO_ARRAY for
+ * PMIX_ALLOC_NODE_RESOURCES: the node's name and - unless it holds the
+ * whole node - the PUs and devices it holds there */
+static pmix_status_t node_grant(dsched_session_t *session, dsched_node_t *node, void *list)
+{
+    hwloc_bitmap_t cpus;
+    char **devs = NULL, *str = NULL;
+    void *ni;
+    pmix_data_array_t darray;
+    pmix_status_t rc;
+    int n;
+
+    ni = PMIx_Info_list_start();
+    rc = PMIx_Info_list_add(ni, PMIX_HOSTNAME, node->name, PMIX_STRING);
+    if (session != node->session) {
+        cpus = hwloc_bitmap_alloc();
+        for (n = 0; NULL != cpus && n < node->nunits; n++) {
+            if (session != node->units[n].session) {
+                continue;
+            }
+            if (PMIX_DEVTYPE_CORE == node->units[n].type) {
+                hwloc_bitmap_or(cpus, cpus, node->units[n].cpus);
+            } else if (NULL != node->units[n].name) {
+                PMIx_Argv_append_nosize(&devs, node->units[n].name);
+            }
+        }
+        if (NULL != cpus && !hwloc_bitmap_iszero(cpus) &&
+            0 <= hwloc_bitmap_list_asprintf(&str, cpus)) {
+            rc = PMIx_Info_list_add(ni, PMIX_ALLOC_CPUSET, str, PMIX_STRING);
+            free(str);
+        }
+        if (NULL != cpus) {
+            hwloc_bitmap_free(cpus);
+        }
+        if (NULL != devs) {
+            str = PMIx_Argv_join(devs, ',');
+            rc = PMIx_Info_list_add(ni, PMIX_ALLOC_DEVICES, str, PMIX_STRING);
+            free(str);
+            PMIx_Argv_free(devs);
+        }
+    }
+    rc = PMIx_Info_list_convert(ni, &darray);
+    PMIx_Info_list_release(ni);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    rc = PMIx_Info_list_add(list, PMIX_NODE_INFO_ARRAY, &darray, PMIX_DATA_ARRAY);
+    PMIX_DATA_ARRAY_DESTRUCT(&darray);
+    return rc;
+}
+
+/* The answer that describes a grant: its ids, its nodes, and what it holds
+ * on each. Built afresh each time it is asked for, so that a duplicate of
+ * the request can be given the same answer */
+void *dsched_grant_info(dsched_session_t *session, dsched_req_t *req)
+{
+    dsched_node_t *node;
+    dsched_block_t *b;
+    char **names = NULL, *list;
+    void *ilist, *nodes;
+    pmix_data_array_t darray;
+    uint64_t nnodes = 0, ncpus = 0;
+    pmix_status_t rc;
+    int n;
+
+    nodes = PMIx_Info_list_start();
+    for (n = 0; n < session->nodes.size; n++) {
+        node = (dsched_node_t *) pmix_pointer_array_get_item(&session->nodes, n);
+        if (NULL == node) {
+            continue;
+        }
+        PMIx_Argv_append_nosize(&names, node->name);
+        ++nnodes;
+        (void) node_grant(session, node, nodes);
+    }
+    for (n = 0; n < session->blocks.size; n++) {
+        b = (dsched_block_t *) pmix_pointer_array_get_item(&session->blocks, n);
+        if (NULL != b) {
+            ncpus += (uint64_t) b->ncpus;
+        }
+    }
+    list = PMIx_Argv_join(names, ',');
+    PMIx_Argv_free(names);
+
+    ilist = PMIx_Info_list_start();
+    PMIx_Info_list_add(ilist, PMIX_ALLOC_ID, session->alloc_refid, PMIX_STRING);
+    PMIx_Info_list_add(ilist, PMIX_SESSION_ID, &session->session_id, PMIX_UINT32);
+    PMIx_Info_list_add(ilist, PMIX_ALLOC_NODE_LIST, (NULL == list) ? "" : list, PMIX_STRING);
+    PMIx_Info_list_add(ilist, PMIX_ALLOC_NUM_NODES, &nnodes, PMIX_UINT64);
+    PMIx_Info_list_add(ilist, PMIX_ALLOC_NUM_CPUS, &ncpus, PMIX_UINT64);
+    rc = PMIx_Info_list_convert(nodes, &darray);
+    if (PMIX_SUCCESS == rc) {
+        PMIx_Info_list_add(ilist, PMIX_ALLOC_NODE_RESOURCES, &darray, PMIX_DATA_ARRAY);
+        PMIX_DATA_ARRAY_DESTRUCT(&darray);
+    }
+    PMIx_Info_list_release(nodes);
+    if (NULL != session->user_refid) {
+        PMIx_Info_list_add(ilist, PMIX_ALLOC_REQ_ID, session->user_refid, PMIX_STRING);
+    }
+#ifdef PMIX_ALLOC_UID
+    /* whom the allocation is for, if the request said: a requester
+     * acting for someone else checks that we agree */
+    if (NULL != req && req->have_alloc_uid) {
+        PMIx_Info_list_add(ilist, PMIX_ALLOC_UID, &req->alloc_uid, PMIX_UINT32);
+    }
+    if (NULL != req && req->have_alloc_gid) {
+        PMIx_Info_list_add(ilist, PMIX_ALLOC_GID, &req->alloc_gid, PMIX_UINT32);
+    }
+#else
+    DSCHED_HIDE_UNUSED_PARAMS(req);
+#endif
+    free(list);
+    return ilist;
+}
+
+/* Apply a grant: the request gets the proposal's blocks. Returns false,
  * changing nothing, if one of them is no longer free - which a round
  * run on the state it applies to cannot propose. */
 static bool grant(dsched_req_t *req, dsched_alloc_t *alloc)
 {
     dsched_session_t *session;
+    dsched_block_t *b;
     dsched_node_t *node;
     char **names = NULL, *list;
-    void *ilist;
-    uint64_t nnodes = 0, ncpus = 0;
-    int n;
+    int n, m;
+    bool have;
 
     for (n = 0; n < alloc->allocation.size; n++) {
-        node = (dsched_node_t *) pmix_pointer_array_get_item(&alloc->allocation, n);
-        if (NULL != node && NULL != node->session) {
+        b = (dsched_block_t *) pmix_pointer_array_get_item(&alloc->allocation, n);
+        if (NULL != b && !dsched_block_free(b)) {
             pmix_output_verbose(2, dsched_globals.output,
-                                "%s proposal for request %s names allocated node %s - not applied",
+                                "%s proposal for request %s names a held block of %s - not applied",
                                 PMIX_NAME_PRINT(&dsched_globals.myid),
-                                PMIX_NAME_PRINT(&req->requestor), node->name);
+                                PMIX_NAME_PRINT(&req->requestor), b->node->name);
             return false;
         }
     }
@@ -127,16 +283,22 @@ static bool grant(dsched_req_t *req, dsched_alloc_t *alloc)
     session->uid = req->uid;
     session->gid = req->gid;
     for (n = 0; n < alloc->allocation.size; n++) {
-        node = (dsched_node_t *) pmix_pointer_array_get_item(&alloc->allocation, n);
-        if (NULL == node) {
+        b = (dsched_block_t *) pmix_pointer_array_get_item(&alloc->allocation, n);
+        if (NULL == b) {
             continue;
         }
-        PMIX_RETAIN(node);
-        pmix_pointer_array_add(&session->nodes, node);
-        node->session = session;
-        PMIx_Argv_append_nosize(&names, node->name);
-        ++nnodes;
-        ncpus += (uint64_t) node->slots;
+        PMIX_RETAIN(b);
+        pmix_pointer_array_add(&session->blocks, b);
+        hold(b, session);
+        node = b->node;
+        for (m = 0, have = false; !have && m < session->nodes.size; m++) {
+            have = (node == pmix_pointer_array_get_item(&session->nodes, m));
+        }
+        if (!have) {
+            PMIX_RETAIN(node);
+            pmix_pointer_array_add(&session->nodes, node);
+            PMIx_Argv_append_nosize(&names, node->name);
+        }
     }
     session->index = pmix_pointer_array_add(&dsched_globals.sessions, session);
 
@@ -146,30 +308,9 @@ static bool grant(dsched_req_t *req, dsched_alloc_t *alloc)
                         "%s granted %s to %s: %s",
                         PMIX_NAME_PRINT(&dsched_globals.myid), session->alloc_refid,
                         PMIX_NAME_PRINT(&req->requestor), (NULL == list) ? "" : list);
-
-    /* the answer: what was granted, and how to name it */
-    ilist = PMIx_Info_list_start();
-    PMIx_Info_list_add(ilist, PMIX_ALLOC_ID, session->alloc_refid, PMIX_STRING);
-    PMIx_Info_list_add(ilist, PMIX_SESSION_ID, &session->session_id, PMIX_UINT32);
-    PMIx_Info_list_add(ilist, PMIX_ALLOC_NODE_LIST, list, PMIX_STRING);
-    PMIx_Info_list_add(ilist, PMIX_ALLOC_NUM_NODES, &nnodes, PMIX_UINT64);
-    PMIx_Info_list_add(ilist, PMIX_ALLOC_NUM_CPUS, &ncpus, PMIX_UINT64);
-    if (NULL != session->user_refid) {
-        PMIx_Info_list_add(ilist, PMIX_ALLOC_REQ_ID, session->user_refid, PMIX_STRING);
-    }
-#ifdef PMIX_ALLOC_UID
-    /* whom the allocation is for, if the request said: a requester
-     * acting for someone else checks that we agree */
-    if (req->have_alloc_uid) {
-        PMIx_Info_list_add(ilist, PMIX_ALLOC_UID, &req->alloc_uid, PMIX_UINT32);
-    }
-    if (req->have_alloc_gid) {
-        PMIx_Info_list_add(ilist, PMIX_ALLOC_GID, &req->alloc_gid, PMIX_UINT32);
-    }
-#endif
     free(list);
 
-    dsched_reply(req, PMIX_SUCCESS, ilist);
+    dsched_reply(req, PMIX_SUCCESS, dsched_grant_info(session, req));
     dequeue(req);
     return true;
 }
@@ -218,8 +359,9 @@ void dsched_schedule_requests(void)
 {
     dsched_meta_t *mt;
     dsched_node_t *node;
+    dsched_block_t *b;
     dsched_req_t *req;
-    int n, cnt;
+    int n, m, cnt, *poolidx;
 
     if (dsched_globals.round_active) {
         dsched_globals.round_again = true;
@@ -250,9 +392,43 @@ void dsched_schedule_requests(void)
         PMIX_RETAIN(node);
         mt->pool[mt->npool].node = node;
         mt->pool[mt->npool].slots = node->slots;
-        mt->pool[mt->npool].free = (NULL == node->session);
+        mt->pool[mt->npool].free = (NULL == node->session && 0 == node->nallocated);
         mt->npool++;
     }
+
+    /* and its blocks - which were cut node by node in pool order, and so
+     * are in that order already */
+    cnt = 0;
+    for (n = 0; n < dsched_globals.blocks.size; n++) {
+        if (NULL != pmix_pointer_array_get_item(&dsched_globals.blocks, n)) {
+            ++cnt;
+        }
+    }
+    poolidx = (int *) calloc((size_t) (0 < dsched_globals.nodes.size ? dsched_globals.nodes.size : 1),
+                             sizeof(int));
+    if (0 < cnt && NULL != poolidx) {
+        mt->blocks = (dsched_block_snap_t *) calloc(cnt, sizeof(dsched_block_snap_t));
+        for (m = 0; m < mt->npool; m++) {
+            if (0 <= mt->pool[m].node->index && mt->pool[m].node->index < dsched_globals.nodes.size) {
+                poolidx[mt->pool[m].node->index] = m;
+            }
+        }
+    }
+    for (n = 0; NULL != mt->blocks && n < dsched_globals.blocks.size; n++) {
+        b = (dsched_block_t *) pmix_pointer_array_get_item(&dsched_globals.blocks, n);
+        if (NULL == b || 0 > b->node->index || dsched_globals.nodes.size <= b->node->index) {
+            continue;
+        }
+        PMIX_RETAIN(b);
+        mt->blocks[mt->nblocks].block = b;
+        mt->blocks[mt->nblocks].node = poolidx[b->node->index];
+        mt->blocks[mt->nblocks].whole = (NULL == b->def);
+        mt->blocks[mt->nblocks].mau = (NULL != b->def && NULL == b->def->scope &&
+                                       0 == strcmp("mau", b->def->name));
+        mt->blocks[mt->nblocks].free = dsched_block_free(b);
+        mt->nblocks++;
+    }
+    free(poolidx);
 
     /* the pending requests, oldest first */
     cnt = (int) pmix_list_get_size(&dsched_globals.pending);
@@ -290,6 +466,7 @@ static bool name_matches(const dsched_node_t *node, const char *name)
 pmix_status_t dsched_release_allocation(dsched_req_t *req)
 {
     dsched_session_t *session = NULL, *s;
+    dsched_block_t *b;
     dsched_node_t *node;
     const char *name;
     int n, m, nleft;
@@ -354,8 +531,16 @@ pmix_status_t dsched_release_allocation(dsched_req_t *req)
                             "%s released %s from %s",
                             PMIX_NAME_PRINT(&dsched_globals.myid), node->name,
                             session->alloc_refid);
+        /* everything the session holds on the node goes */
+        for (m = 0; m < session->blocks.size; m++) {
+            b = (dsched_block_t *) pmix_pointer_array_get_item(&session->blocks, m);
+            if (NULL != b && node == b->node) {
+                let_go(b, session);
+                pmix_pointer_array_set_item(&session->blocks, m, NULL);
+                PMIX_RELEASE(b);
+            }
+        }
         pmix_pointer_array_set_item(&session->nodes, n, NULL);
-        node->session = NULL;
         PMIX_RELEASE(node);
     }
     pmix_output_verbose(1, dsched_globals.output,

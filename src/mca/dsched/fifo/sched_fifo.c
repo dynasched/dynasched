@@ -71,23 +71,30 @@ static int finalize(void)
  *
  * Requests are taken strictly in the order they arrived: only the
  * oldest pending request is considered, and until it can be met, none
- * behind it is. It is met with whole nodes, chosen from the pool in pool
+ * behind it is. It is met with whole blocks, chosen from the pool in pool
  * order:
  *
  *  - a request naming hosts (PMIX_ALLOC_NODE_LIST) chooses among those,
  *    and one naming hosts to exclude (PMIX_ALLOC_EXCLUDE) never gets
  *    them;
- *  - PMIX_ALLOC_NUM_NODES nodes, if it asks for a number;
- *  - nodes enough for PMIX_ALLOC_NUM_CPUS slots, if it asks for those -
- *    and with both, the requested number of the nodes with the most
- *    slots, so that it is met whenever it can be;
- *  - with neither, every host it names, or else one node.
+ *  - PMIX_ALLOC_NUM_NODES whole nodes, if it asks for a number - and,
+ *    with PMIX_ALLOC_NUM_CPUS as well, the requested number of the nodes
+ *    with the most slots, so that it is met whenever it can be;
+ *  - blocks of the minimum allocatable unit enough for
+ *    PMIX_ALLOC_NUM_CPUS cpus, if it asks for those alone - filling one
+ *    node before the next, so on as few nodes as the blocks allow;
+ *  - with neither, every host it names whole, or else one block of the
+ *    minimum allocatable unit.
  *
- * A request that could not be met even with every node free never will
+ * With the default unit - a whole node, counted by its slots - that is
+ * the whole-node scheduling dsched has always done.
+ *
+ * A request that could not be met even with every block free never will
  * be, and is refused rather than left to block the queue.
  *
  * This runs on the component's own thread, and reads only the round's
- * snapshot: the pool as it was when the round began, and the queue.
+ * snapshot: the pool and its blocks as they were when the round began,
+ * and the queue.
  */
 
 /* the name a host is known by in the pool: our own host by our own name */
@@ -136,91 +143,106 @@ static bool excluded(dsched_req_t *req, dsched_meta_t *mt, int idx)
     return false;
 }
 
-/* Choose nodes for req from the pool - from the free ones if onlyfree,
- * else as if every node were free. picks (sized for the whole pool)
- * receives their pool indices. Returns PMIX_ERR_NOT_FOUND for a request
- * naming a host the pool does not have, and PMIX_ERR_OUT_OF_RESOURCE if
- * the nodes considered cannot meet it. */
+/* Mark the pool nodes the request may use - those it names, or all, less
+ * those it excludes - and count the distinct ones it names. Returns
+ * PMIX_ERR_NOT_FOUND for a host the pool does not have */
+static pmix_status_t usable(dsched_req_t *req, dsched_meta_t *mt, bool *ok, int *nnamed)
+{
+    int m, n, idx;
+
+    *nnamed = 0;
+    if (NULL == req->nodes_wanted) {
+        for (n = 0; n < mt->npool; n++) {
+            ok[n] = !excluded(req, mt, n);
+        }
+        return PMIX_SUCCESS;
+    }
+    for (m = 0; NULL != req->nodes_wanted[m]; m++) {
+        idx = find_node(mt, req->nodes_wanted[m]);
+        if (0 > idx) {
+            return PMIX_ERR_NOT_FOUND;
+        }
+        if (!ok[idx] && !excluded(req, mt, idx)) {
+            ok[idx] = true;
+            ++(*nnamed);
+        }
+    }
+    return PMIX_SUCCESS;
+}
+
+/* Choose blocks for req from the round's - from the free ones if
+ * onlyfree, else as if every block were free. picks (sized for every
+ * block) receives their indices in mt->blocks. Returns PMIX_ERR_NOT_FOUND
+ * for a request naming a host the pool does not have, and
+ * PMIX_ERR_OUT_OF_RESOURCE if the blocks considered cannot meet it. */
 static pmix_status_t choose(dsched_req_t *req, dsched_meta_t *mt, bool onlyfree,
                             int *picks, int *npicks)
 {
-    int *cand, ncand = 0, nwanted = 0, n, m, k, idx, tmp;
+    bool *ok;
+    int *cand, ncand = 0, nnamed, n, k, tmp;
     int need_nodes = req->num_nodes, need_cpus = req->num_cpus;
-    int64_t slots = 0;
-    bool dup;
+    int64_t cpus = 0;
+    pmix_status_t rc;
 
     *npicks = 0;
-    cand = (int *) malloc((0 < mt->npool ? mt->npool : 1) * sizeof(int));
-    if (NULL == cand) {
+    ok = (bool *) calloc((size_t) (0 < mt->npool ? mt->npool : 1), sizeof(bool));
+    cand = (int *) malloc((size_t) (0 < mt->nblocks ? mt->nblocks : 1) * sizeof(int));
+    if (NULL == ok || NULL == cand) {
+        free(ok);
+        free(cand);
         return PMIX_ERR_NOMEM;
     }
-
-    /* the candidates, in pool order */
-    if (NULL != req->nodes_wanted) {
-        for (m = 0; NULL != req->nodes_wanted[m]; m++) {
-            idx = find_node(mt, req->nodes_wanted[m]);
-            if (0 > idx) {
-                free(cand);
-                return PMIX_ERR_NOT_FOUND;
-            }
-            if (excluded(req, mt, idx)) {
-                continue;
-            }
-            for (dup = false, k = 0; k < ncand; k++) {
-                dup = dup || (cand[k] == idx);
-            }
-            if (!dup) {
-                cand[ncand++] = idx;
-            }
-        }
-        // put them in pool order
-        for (n = 1; n < ncand; n++) {
-            for (k = n; 0 < k && cand[k - 1] > cand[k]; k--) {
-                tmp = cand[k];
-                cand[k] = cand[k - 1];
-                cand[k - 1] = tmp;
-            }
-        }
-        nwanted = ncand;
-    } else {
-        for (n = 0; n < mt->npool; n++) {
-            if (!excluded(req, mt, n)) {
-                cand[ncand++] = n;
-            }
-        }
+    rc = usable(req, mt, ok, &nnamed);
+    if (PMIX_SUCCESS != rc) {
+        free(ok);
+        free(cand);
+        return rc;
     }
 
     if (NULL != req->nodes_wanted && 0 == need_nodes && 0 == need_cpus) {
-        /* every host it names, and all of them at once */
-        for (k = 0; k < ncand; k++) {
-            if (onlyfree && !mt->pool[cand[k]].free) {
+        /* every host it names, whole, and all of them at once */
+        for (n = 0; n < mt->nblocks; n++) {
+            if (!mt->blocks[n].whole || !ok[mt->blocks[n].node]) {
+                continue;
+            }
+            if (onlyfree && !mt->blocks[n].free) {
+                free(ok);
                 free(cand);
+                *npicks = 0;
                 return PMIX_ERR_OUT_OF_RESOURCE;
             }
-            picks[(*npicks)++] = cand[k];
+            picks[(*npicks)++] = n;
+        }
+        free(ok);
+        free(cand);
+        return (0 < nnamed && *npicks == nnamed) ? PMIX_SUCCESS : PMIX_ERR_OUT_OF_RESOURCE;
+    }
+
+    /* the blocks of the kind asked for: whole nodes for a number of
+     * nodes, else blocks of the minimum allocatable unit */
+    for (n = 0; n < mt->nblocks; n++) {
+        if (!ok[mt->blocks[n].node] || (onlyfree && !mt->blocks[n].free)) {
+            continue;
+        }
+        if ((0 < need_nodes) ? mt->blocks[n].whole : mt->blocks[n].mau) {
+            cand[ncand++] = n;
+        }
+    }
+    free(ok);
+    if (0 == need_nodes && 0 == need_cpus) {
+        /* one block of the minimum allocatable unit */
+        if (0 < ncand) {
+            picks[(*npicks)++] = cand[0];
         }
         free(cand);
-        return (0 < nwanted) ? PMIX_SUCCESS : PMIX_ERR_OUT_OF_RESOURCE;
+        return (1 == *npicks) ? PMIX_SUCCESS : PMIX_ERR_OUT_OF_RESOURCE;
     }
-    if (0 == need_nodes && 0 == need_cpus) {
-        need_nodes = 1;
-    }
-
-    /* only the ones that may be used now */
-    if (onlyfree) {
-        for (n = 0, k = 0; k < ncand; k++) {
-            if (mt->pool[cand[k]].free) {
-                cand[n++] = cand[k];
-            }
-        }
-        ncand = n;
-    }
-
     if (0 < need_nodes && 0 < need_cpus) {
         /* the requested number of the nodes with the most slots - stable,
          * so that among equals pool order decides */
         for (n = 1; n < ncand; n++) {
-            for (k = n; 0 < k && mt->pool[cand[k - 1]].slots < mt->pool[cand[k]].slots; k--) {
+            for (k = n; 0 < k && mt->blocks[cand[k - 1]].block->ncpus <
+                                     mt->blocks[cand[k]].block->ncpus; k--) {
                 tmp = cand[k];
                 cand[k] = cand[k - 1];
                 cand[k - 1] = tmp;
@@ -231,14 +253,14 @@ static pmix_status_t choose(dsched_req_t *req, dsched_meta_t *mt, bool onlyfree,
         if (0 < need_nodes && *npicks == need_nodes) {
             break;
         }
-        if (0 == need_nodes && slots >= need_cpus) {
+        if (0 == need_nodes && cpus >= need_cpus) {
             break;
         }
         picks[(*npicks)++] = cand[k];
-        slots += mt->pool[cand[k]].slots;
+        cpus += mt->blocks[cand[k]].block->ncpus;
     }
     free(cand);
-    if ((0 < need_nodes && *npicks < need_nodes) || (0 < need_cpus && slots < need_cpus)) {
+    if ((0 < need_nodes && *npicks < need_nodes) || (0 < need_cpus && cpus < need_cpus)) {
         *npicks = 0;
         return PMIX_ERR_OUT_OF_RESOURCE;
     }
@@ -258,14 +280,14 @@ static dsched_alloc_t *propose(dsched_meta_t *mt, int order)
         return NULL;
     }
     req = mt->pending[0];
-    picks = (int *) malloc((0 < mt->npool ? mt->npool : 1) * sizeof(int));
+    picks = (int *) malloc((0 < mt->nblocks ? mt->nblocks : 1) * sizeof(int));
     if (NULL == picks) {
         return NULL;
     }
 
     rc = choose(req, mt, true, picks, &npicks);
     if (PMIX_ERR_OUT_OF_RESOURCE == rc) {
-        // could it be met at all, once nodes are freed?
+        // could it be met at all, once blocks are freed?
         rc = choose(req, mt, false, picks, &npicks);
         if (PMIX_SUCCESS == rc) {
             // yes - it waits, and so does everything behind it
@@ -284,8 +306,8 @@ static dsched_alloc_t *propose(dsched_meta_t *mt, int order)
     alloc->req = req;
     alloc->status = rc;
     for (k = 0; PMIX_SUCCESS == rc && k < npicks; k++) {
-        PMIX_RETAIN(mt->pool[picks[k]].node);
-        pmix_pointer_array_add(&alloc->allocation, mt->pool[picks[k]].node);
+        PMIX_RETAIN(mt->blocks[picks[k]].block);
+        pmix_pointer_array_add(&alloc->allocation, mt->blocks[picks[k]].block);
     }
     free(picks);
     return alloc;

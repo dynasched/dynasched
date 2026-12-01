@@ -219,7 +219,7 @@ typedef struct dsched_node_s {
 DSCHED_EXPORT PMIX_CLASS_DECLARATION(dsched_node_t);
 
 /* A scheduler's proposal for one scheduling round: grant a pending
- * request these nodes (status PMIX_SUCCESS), or refuse it (any other
+ * request these blocks (status PMIX_SUCCESS), or refuse it (any other
  * status - the request cannot be met even with every node free). A
  * scheduler that would neither grant nor refuse proposes nothing. */
 struct dsched_req_s;
@@ -233,7 +233,7 @@ typedef struct {
     struct dsched_req_s *req;
     // grant or refuse
     pmix_status_t status;
-    /* the nodes to grant (dsched_node_t), each one retained */
+    /* the blocks to grant (dsched_block_t), each one retained */
     pmix_pointer_array_t allocation;
 } dsched_alloc_t;
 DSCHED_EXPORT PMIX_CLASS_DECLARATION(dsched_alloc_t);
@@ -329,6 +329,15 @@ typedef struct {
     bool free;
 } dsched_node_snap_t;
 
+/* One block as a scheduling round sees it, by the same rule */
+typedef struct {
+    dsched_block_t *block;  // retained; only its definition and ncpus are read
+    int node;               // its node, as an index into the round's pool
+    bool whole;             // the block that is the whole node
+    bool mau;               // a block of the minimum allocatable unit
+    bool free;
+} dsched_block_snap_t;
+
 /* One scheduling round. Rounds run one at a time: the schedulers are
  * handed a snapshot of the pool and of the pending requests, in the
  * order they arrived, and propose; the meta component chooses one
@@ -348,6 +357,9 @@ typedef struct dsched_meta_s {
     // the pool, as the round sees it
     dsched_node_snap_t *pool;
     int npool;
+    // and its blocks, node by node in pool order
+    dsched_block_snap_t *blocks;
+    int nblocks;
     // the pending requests, oldest first, each one retained
     dsched_req_t **pending;
     int npending;

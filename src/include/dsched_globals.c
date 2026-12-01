@@ -291,7 +291,7 @@ static void sesscon(dsched_session_t *p)
 static void sessdes(dsched_session_t *p)
 {
     dsched_node_t *node;
-    int n;
+    int n, m;
 
     free(p->user_refid);
     free(p->alloc_refid);
@@ -306,10 +306,21 @@ static void sessdes(dsched_session_t *p)
     }
     PMIX_DESTRUCT(&p->nodes);
     for (n = 0; n < p->blocks.size; n++) {
-        void *b = pmix_pointer_array_get_item(&p->blocks, n);
-        if (NULL != b) {
-            PMIX_RELEASE(b);
+        dsched_block_t *b = (dsched_block_t *) pmix_pointer_array_get_item(&p->blocks, n);
+        if (NULL == b) {
+            continue;
         }
+        /* whatever of it we still hold is free once we are gone */
+        for (m = 0; m < b->nunits; m++) {
+            if (p == b->node->units[b->units[m]].session) {
+                b->node->units[b->units[m]].session = NULL;
+                b->node->nallocated--;
+            }
+        }
+        if (p == b->node->session) {
+            b->node->session = NULL;
+        }
+        PMIX_RELEASE(b);
     }
     PMIX_DESTRUCT(&p->blocks);
 }
@@ -523,6 +534,8 @@ static void dmetacon(dsched_meta_t *p)
     p->nresponded = 0;
     p->pool = NULL;
     p->npool = 0;
+    p->blocks = NULL;
+    p->nblocks = 0;
     p->pending = NULL;
     p->npending = 0;
     p->alloc = NULL;
@@ -535,6 +548,10 @@ static void dmetades(dsched_meta_t *p)
         PMIX_RELEASE(p->pool[n].node);
     }
     free(p->pool);
+    for (n = 0; NULL != p->blocks && n < p->nblocks; n++) {
+        PMIX_RELEASE(p->blocks[n].block);
+    }
+    free(p->blocks);
     for (n = 0; NULL != p->pending && n < p->npending; n++) {
         PMIX_RELEASE(p->pending[n]);
     }
