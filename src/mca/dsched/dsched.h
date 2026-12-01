@@ -121,7 +121,7 @@ typedef pmix_mca_base_component_t dsched_dsched_base_component_t;
  * the same three by pasting its name, so the two cannot drift apart.
  * Bump it on any change to the module interface that a component built
  * against the previous one would not survive. */
-#define DSCHED_MCA_dsched_MAJOR_VERSION   2
+#define DSCHED_MCA_dsched_MAJOR_VERSION   3
 #define DSCHED_MCA_dsched_MINOR_VERSION   0
 #define DSCHED_MCA_dsched_RELEASE_VERSION 0
 

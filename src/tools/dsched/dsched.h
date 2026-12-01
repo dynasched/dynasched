@@ -50,6 +50,9 @@ extern void dsched_schedule_requests(void);
 extern pmix_status_t dsched_release_allocation(dsched_req_t *req);
 extern void dsched_drop_requests(const pmix_proc_t *requestor);
 extern void dsched_reply(dsched_req_t *req, pmix_status_t status, void *ilist);
+/* the answer describing a session's grant, as an info list - req, if
+ * given, adds what the request asked to be told */
+extern void *dsched_grant_info(dsched_session_t *session, dsched_req_t *req);
 extern void dsched_server_finalize(void);
 
 extern pmix_status_t dsched_query_fn(pmix_proc_t *proct,
