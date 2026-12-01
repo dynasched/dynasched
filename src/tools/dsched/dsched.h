@@ -41,7 +41,7 @@ BEGIN_C_DECLS
 extern dsched_globals_t dsched_globals;
 
 extern int dsched_server_init(pmix_cli_result_t *results);
-extern pmix_status_t dsched_nodes_init(pmix_cli_result_t *results);
+extern pmix_status_t dsched_nodes_init(void);
 
 /* scheduling - all on dsched_globals.evbase */
 extern void dsched_schedule_requests(void);

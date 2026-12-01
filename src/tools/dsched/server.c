@@ -543,7 +543,7 @@ int dsched_server_init(pmix_cli_result_t *results)
      * module is registered, since once it is, our own query for the
      * controller's nodes would be answered by that module rather than
      * sent to the controller (see nodes.c) */
-    rc = dsched_nodes_init(results);
+    rc = dsched_nodes_init();
     if (PMIX_SUCCESS != rc) {
         return rc;
     }
