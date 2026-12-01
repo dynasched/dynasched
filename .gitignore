@@ -97,6 +97,7 @@ docs/security.rst
 
 # tools
 src/tools/dsched/dsched
+test/unit/test_blocks
 src/tools/dsched_info/dsched-info
 src/tools/dsterm/dsterm
 

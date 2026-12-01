@@ -458,6 +458,17 @@ int main(int argc, char *argv[])
         goto DONE;
     }
 
+    // and one for the resource blocks they are cut into
+    PMIX_CONSTRUCT(&dsched_globals.blocks, pmix_pointer_array_t);
+    ret = pmix_pointer_array_init(&dsched_globals.blocks, DSCHED_GLOBAL_ARRAY_BLOCK_SIZE,
+                                  DSCHED_GLOBAL_ARRAY_MAX_SIZE,
+                                  DSCHED_GLOBAL_ARRAY_BLOCK_SIZE);
+    if (PMIX_SUCCESS != ret) {
+        PMIX_ERROR_LOG(ret);
+        error = "setup resource block array";
+        goto DONE;
+    }
+
     /* initialize the requests cache */
 
     // initialize the list of connected tools

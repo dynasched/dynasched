@@ -162,6 +162,25 @@ int dsched_register_params(void)
         "node names returned by daemons",
         PMIX_MCA_BASE_VAR_TYPE_STRING, &dsched_globals.strip_prefixes);
 
+    /* the site's resource blocks: what dsched allocates in */
+    dsched_globals.resource_blocks = "mau:node=1";
+    (void) pmix_mca_base_var_register(
+        "dsched", "dsched", NULL, "resource_blocks",
+        "The resource blocks dsched allocates in, as name:type=count[,type=count...], "
+        "separated by ';' - or file://<path> to read them from a file, one per line. The "
+        "types are node, package, numa, core, hwt, gpu, network and block. The block named "
+        "\"mau\" is the minimum allocatable unit, and must be defined; only whole blocks are "
+        "allocated [default: mau:node=1, a whole node]",
+        PMIX_MCA_BASE_VAR_TYPE_STRING, &dsched_globals.resource_blocks);
+
+    dsched_globals.blocks_span_packages = false;
+    (void) pmix_mca_base_var_register(
+        "dsched", "dsched", NULL, "blocks_span_packages",
+        "Whether a resource block may take resources from more than one processor package. "
+        "By default it may not, so what is left of a package that does not make up a whole "
+        "block stays idle rather than be paired with another package's [default: no]",
+        PMIX_MCA_BASE_VAR_TYPE_BOOL, &dsched_globals.blocks_span_packages);
+
 
     return DSCHED_SUCCESS;
 }

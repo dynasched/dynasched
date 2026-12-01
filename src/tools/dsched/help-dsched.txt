@@ -261,3 +261,17 @@ defined by the command. The following were not recognized:
 
 Please see "%s --help" for a description of all accepted command
 options.
+#
+[bad-resource-blocks]
+DynaSched could not read the resource blocks it is to allocate in:
+
+  dsched_resource_blocks: %s
+  Problem:                %s
+
+Each block is defined as name:type=count[,type=count...], with blocks
+separated by ';' - or the parameter names a file holding them, one per
+line, as file://<path>. The types are node, package, numa, core, hwt,
+gpu, network and block, and the block named "mau" - the minimum
+allocatable unit - must be defined. For example:
+
+  mau:node=1;gpu4:core=16,gpu=1
