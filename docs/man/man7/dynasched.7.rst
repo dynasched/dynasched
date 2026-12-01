@@ -99,7 +99,7 @@ unless its environment names another (see :ref:`dsched(1)
 REQUESTS
 --------
 
-``dsched`` answers four kinds of PMIx request.
+``dsched`` answers five kinds of PMIx request.
 
 Allocation requests
 ^^^^^^^^^^^^^^^^^^^
@@ -109,21 +109,40 @@ what it wants done by the directive it passes:
 
 ``PMIX_ALLOC_NEW``
    A new allocation. ``dsched`` queues the request and answers it when
-   it is granted or refused - see `HOW A REQUEST IS SCHEDULED`_. These
-   attributes decide what it is granted:
+   it is granted or refused - see `HOW A REQUEST IS SCHEDULED`_. Only
+   whole resource blocks are granted (see `RESOURCE BLOCKS`_). These
+   attributes decide what:
 
-   * ``PMIX_ALLOC_NUM_NODES``: the number of nodes;
-   * ``PMIX_ALLOC_NUM_CPUS``: the number of slots the nodes must have
-     between them;
+   * ``PMIX_ALLOC_NUM_NODES``: the number of whole nodes;
+   * ``PMIX_ALLOC_NUM_CPUS``: the number of cpus - granted as blocks of
+     the minimum allocatable unit, enough to hold that many cores (a
+     whole node counts its slots);
+   * ``PMIX_ALLOC_RES_BLOCK`` and ``PMIX_ALLOC_NUM_BLOCKS``: that many
+     blocks (one, if the number is not given) of a definition - the
+     site's, or one the requester defined with ``PMIx_Resource_block()``.
+     A requester's own blocks are granted as the blocks of the minimum
+     allocatable unit that hold them. A request for blocks may not also
+     ask for nodes or cpus;
    * ``PMIX_ALLOC_NODE_LIST``: the hosts to choose from, as a
-     comma-delimited list or a PMIx regex - with neither of the two
-     above, the request is for all of them;
+     comma-delimited list or a PMIx regex - with neither nodes nor cpus
+     nor blocks asked for, the request is for all of them, whole;
    * ``PMIX_ALLOC_EXCLUDE``: hosts never to grant it.
 
-   With none of these, the request is for one node. A request naming a
-   host ``dsched`` does not hold is refused with ``PMIX_ERR_NOT_FOUND``,
-   and one that could not be met even with every node free is refused
-   with ``PMIX_ERR_OUT_OF_RESOURCE``.
+   With none of these, the request is for one block of the minimum
+   allocatable unit. A request naming a host ``dsched`` does not hold,
+   or a block nobody has defined, is refused with
+   ``PMIX_ERR_NOT_FOUND``, and one that could not be met even with every
+   block free is refused with ``PMIX_ERR_OUT_OF_RESOURCE``.
+
+   A request that names specific cpus or memory
+   (``PMIX_ALLOC_CPU_LIST``, ``PMIX_ALLOC_NUM_CPU_LIST``,
+   ``PMIX_ALLOC_MEM_SIZE``) is refused with ``PMIX_ERR_NOT_SUPPORTED``:
+   those are not scheduled yet.
+
+   A request that repeats one already made - the same user and the same
+   ``PMIX_ALLOC_REQ_ID``, as a retry would - is that request, and is
+   never granted twice: it is given the first one's answer, waiting for
+   it if the first one is still waiting.
 
    A grant is answered ``PMIX_SUCCESS``, with:
 
@@ -132,9 +151,19 @@ what it wants done by the directive it passes:
    * ``PMIX_SESSION_ID``: the session's id;
    * ``PMIX_ALLOC_NODE_LIST``: the hosts granted, comma-delimited;
    * ``PMIX_ALLOC_NUM_NODES`` and ``PMIX_ALLOC_NUM_CPUS``: how many
-     hosts, and how many slots they have;
+     hosts, and how many cpus the blocks granted count;
+   * ``PMIX_ALLOC_NODE_RESOURCES``: what was granted on each host - its
+     name and, for a host not granted whole, the processing units
+     (``PMIX_ALLOC_CPUSET``) and devices (``PMIX_ALLOC_DEVICES``, by PCI
+     bus id) granted there;
    * ``PMIX_ALLOC_REQ_ID``, ``PMIX_ALLOC_UID`` and ``PMIX_ALLOC_GID``,
      each as the request gave it, if it did.
+
+   A request that a system controller passes on for one of its users
+   is the user's: it names the user in ``PMIX_REQUESTOR``, and the
+   user's identity in ``PMIX_ORIGIN_USERID`` and ``PMIX_ORIGIN_GRPID``.
+   ``dsched`` believes that identity from root, from its own user, and
+   from its system controller.
 
    An allocation is held until it is released. It is not released when
    its requester disconnects.
@@ -151,9 +180,9 @@ what it wants done by the directive it passes:
 
 Any other directive is refused with ``PMIX_ERR_NOT_SUPPORTED``.
 
-``dsched`` also records ``PMIX_ALLOC_MEM_SIZE``, ``PMIX_ALLOC_TIME``,
-``PMIX_ALLOC_QUEUE`` and the request's other standard attributes, but
-does not yet act on them. A string or numeric
+``dsched`` also accepts ``PMIX_ALLOC_TIME``, ``PMIX_ALLOC_QUEUE`` and
+the request's other standard attributes, but does not yet act on them,
+and says so in its output. A string or numeric
 attribute whose value is not of the type PMIx defines for it is an
 error: the request is refused with ``PMIX_ERR_BAD_PARAM``.
 
@@ -175,9 +204,21 @@ A tool asks about the scheduler's resources with
 * ``PMIX_QUERY_ALLOCATION``: the nodes ``dsched`` holds, each as a
   ``PMIX_NODE_INFO`` array of its name, any aliases, its number of
   slots (``PMIX_NUM_SLOTS``), the index of its topology if it has one,
-  and - for a node that is allocated - the allocation's
-  ``PMIX_ALLOC_ID`` and ``PMIX_ALLOC_REQ_ID``, followed by each
-  topology as hwloc XML.
+  the processing units it offers (``PMIX_AVAIL_CPUSET``), how it differs
+  from its topology (``PMIX_TOPOLOGY_DIFF``), and - for a node that is
+  allocated whole - the allocation's ``PMIX_ALLOC_ID`` and
+  ``PMIX_ALLOC_REQ_ID``; followed by each topology, as a
+  ``PMIX_TOPOLOGY_INFO`` array of the topology and its index.
+
+* ``PMIX_QUERY_MIN_ALLOC_UNIT``: the minimum allocatable unit, as an
+  array of ``pmix_resource_unit_t``.
+
+* ``PMIX_QUERY_RES_BLOCKS``: the names of the resource blocks defined -
+  the site's, and the requester's own.
+
+* ``PMIX_QUERY_RES_BLOCK_DEF``: the definition of the block a
+  ``PMIX_ALLOC_RES_BLOCK`` qualifier names, as an array of
+  ``pmix_resource_unit_t``.
 
 * ``PMIX_HWLOC_XML_V1`` and ``PMIX_HWLOC_XML_V2``: one node's topology,
   as hwloc XML in that version's format. The query must name the node
@@ -205,6 +246,68 @@ Session control
 
 A session-control request (``PMIx_Session_control()``) is refused with
 ``PMIX_ERR_NOT_SUPPORTED``: none is implemented yet.
+
+Defining resource blocks
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+A user defines a resource block of its own with
+``PMIx_Resource_block()``, which its system controller passes on to
+``dsched``, and then asks for blocks of it by name. A block's name is
+unique within the session of whoever defined it: ``dsched`` keeps a
+definition in the session the controller names (``PMIX_ALLOC_ID``), or
+else with the requester (``PMIX_REQUESTOR``), and drops it when that
+session is released.
+
+* ``PMIX_RESOURCE_BLOCK_DEFINE`` defines it, with the same rules as the
+  site's blocks (see `RESOURCE BLOCKS`_). A name the site already uses,
+  or the requester already defined, is ``PMIX_ERR_EXISTS``.
+* ``PMIX_RESOURCE_BLOCK_EXTEND`` and ``PMIX_RESOURCE_BLOCK_REMOVE`` add
+  to and take from its counts; a type taken to zero leaves the block.
+* ``PMIX_RESOURCE_BLOCK_DELETE`` deletes it. A request already waiting
+  for blocks of it is not affected.
+
+A block that is not defined is ``PMIX_ERR_NOT_FOUND``.
+
+
+RESOURCE BLOCKS
+---------------
+
+``dsched`` allocates in *resource blocks*: sets of a node's resources
+that are allocated together, and only whole.
+
+**Inventory.** With each node, the system controller reports its
+topology and the processing units the node offers. From them ``dsched``
+works out the node's inventory: its cores, each with the processing
+units of it the node offers, and its devices - GPUs, NICs and block
+devices, as PMIx enumerates them, named by PCI bus id - each placed in
+the package and NUMA domain it is local to. A node whose topology was
+not reported has no inventory, and can be allocated only whole.
+
+**Definitions.** The site defines its blocks with the MCA parameter
+``dsched_resource_blocks``, as ``name:type=count[,type=count...]``,
+separated by ``;``, or names a file holding them, one per line, as
+``file://<path>``. The types are ``node``, ``package``, ``numa``,
+``core``, ``hwt`` (hardware threads), ``gpu``, ``network`` (any NIC) and
+``block`` (a block device). A block of a whole node, package or NUMA
+domain names nothing else; a block counts cores or hardware threads, not
+both; memory is not scheduled yet. The block named ``mau`` is the
+*minimum allocatable unit* - what a request for cpus is granted in - and
+must be defined. The default is ``mau:node=1``, a whole node. For
+example::
+
+    mau:node=1;gpu1:core=8,gpu=1;half:package=1
+
+**Cutting.** Every node is cut into the whole node and into blocks of
+each definition. Each block of a definition takes units of the node
+until no more whole blocks can be made; what is left over stays idle.
+By default a block takes units from one package only - so a package
+whose cores do not divide evenly into blocks leaves the rest idle,
+rather than pair them with another package's - unless
+``dsched_blocks_span_packages`` is true. Blocks of different definitions
+overlap, so a block is free only while none of its units is held: once
+a node's ``gpu1`` block is granted, the whole node cannot be.
+``dsched -v`` shows each node's inventory and how many blocks of each
+definition it was cut into.
 
 
 HOW A REQUEST IS SCHEDULED
@@ -241,11 +344,11 @@ DynaSched includes these frameworks and plugins:
 ``dsched``: schedulers
    ``fifo``: first in, first out. Only the oldest waiting request is
    considered, and none behind it is until it is decided. It is granted
-   whole nodes, chosen in pool order - or, when it asks for both a
-   number of nodes and a number of slots, that number of the nodes with
-   the most slots, so that it is met whenever it can be. A request that
-   could not be met even with every node free is refused rather than
-   left to hold up the queue.
+   free blocks chosen in pool order, filling one node before the next -
+   or, when it asks for both a number of nodes and a number of slots,
+   that number of the nodes with the most slots, so that it is met
+   whenever it can be. A request that could not be met even with every
+   block free is refused rather than left to hold up the queue.
 
 ``dmetric``: metrics
    ``energy``: a metric based on energy use.
@@ -304,6 +407,16 @@ These are the parameters most often wanted:
    Keep fully qualified host names, rather than reducing them to their
    first component.
 
+``dsched_resource_blocks``
+   The resource blocks ``dsched`` allocates in, inline or as
+   ``file://<path>`` - see `RESOURCE BLOCKS`_. The default is
+   ``mau:node=1``. Definitions that cannot be read stop ``dsched`` at
+   startup, saying why.
+
+``dsched_blocks_span_packages``
+   Whether a resource block may take resources from more than one
+   processor package. The default is no.
+
 ``dsched_param_files``
    The parameter files to read, as a comma-delimited list, in place of
    the defaults below. A file later in the list takes precedence over
@@ -323,17 +436,28 @@ they are taken only from the command line or the environment.
 CURRENT STATUS
 --------------
 
-DynaSched is under development. ``dsched`` grants and releases whole
-nodes from its pool, first in first out, but much of what a scheduler
-does is not there yet:
+DynaSched is under development. ``dsched`` grants and releases
+resource blocks from its pool, first in first out, but much of what a
+scheduler does is not there yet:
 
 * Only ``PMIX_ALLOC_NEW`` and ``PMIX_ALLOC_RELEASE`` are carried out.
-  Of a request's attributes, only the number of nodes and slots and the
-  hosts to use or exclude are acted on: there is no time limit, queue,
-  preemption, dependency or deferred start.
+  Of a request's attributes, only the number of nodes, cpus and blocks
+  and the hosts to use or exclude are acted on: there is no time limit,
+  queue, preemption, dependency or deferred start, and memory is not
+  scheduled.
 
 * The pool is fixed at startup. Nodes the system controller gains or
-  loses afterwards are not seen, and no node topology is held.
+  loses afterwards are not seen.
+
+* A grant reaches the requester only, in the answer to its request; a
+  runtime is not yet told to instantiate the session. PRRTE accepts a
+  grant that holds whole nodes, and refuses one that holds part of a
+  node until it can give a session part of a node.
+
+* A request from a process in one of the DVM's sessions finds the
+  blocks it defined there only if the request names that session
+  (``PMIX_ALLOC_ID``); otherwise it finds those defined under its own
+  name.
 
 * An allocation is held until it is released, even if its holder goes
   away.

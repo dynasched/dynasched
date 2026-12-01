@@ -64,7 +64,7 @@ src/
   event/          # Libevent integration
 ```
 
-Central data structures (`dsched_session_t`, `dsched_node_t`, `dsched_meta_t`, `dsched_shift_caddy_t`, `dsched_globals_t`) are defined in `src/include/dsched_globals.h`.
+Central data structures (`dsched_session_t`, `dsched_node_t`, `dsched_meta_t`, `dsched_shift_caddy_t`, `dsched_globals_t`) are defined in `src/include/dsched_globals.h`, with the resource-block ones: `dsched_unit_t` (one core or device of a node's inventory), `dsched_blockdef_t` (a block definition, the site's or a user's) and `dsched_block_t` (one block cut from a node). The inventory, the definitions and the cutting are in `src/runtime/dsched_blocks.c`, which reads a node and nothing else, so that `test/unit/test_blocks` can exercise it without a running `dsched`.
 
 ---
 
@@ -426,6 +426,8 @@ git commit -s
 - Update `docs/` for any user-visible change
 
 ### Testing
+
+`make check` runs the unit tests under `test/unit/` as well as the `show_help` cross-check. A test topology that a test loads lives in `test/unit/topologies/`, with a note of where it came from; use a published one (hwloc's test suite has many), never a topology captured at a site, which carries its host names and hardware serial numbers.
 
 Install into a scratch prefix and run the daemon to smoke-test changes:
 
