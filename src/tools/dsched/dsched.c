@@ -549,6 +549,41 @@ int main(int argc, char *argv[])
         dsched_globals.report_uri = strdup(opt->values[0]);
     }
 
+    /* create the directory tree */
+    ret = dsched_session_dir_init();
+    if (DSCHED_SUCCESS != ret) {
+        pmix_show_help("help-dsched-runtime.txt",
+                       "dsched_init:startup:internal-failure", true,
+                       "session_dir", DSCHED_ERROR_NAME(ret), ret);
+        DSCHED_UPDATE_EXIT_STATUS(ret);
+        goto DONE;
+    }
+
+    /* setup the PMIx server library */
+    if (DSCHED_SUCCESS != (ret = dsched_server_init(&results))) {
+        /* the server code already barked, so let's be quiet */
+        dsched_globals.exit_status = DSCHED_ERR_SILENT;
+        goto DONE;
+    }
+
+    if (pmix_cmd_line_is_taken(&results, DSCHED_CLI_KEEPALIVE)) {
+        /* setup the keepalive event registration */
+        memset(&xfer, 0, sizeof(myxfer_t));
+        PMIX_CONSTRUCT_LOCK(&xfer.lock);
+        code = PMIX_ERR_JOB_TERMINATED;
+        PMIX_LOAD_PROCID(&pname, "PMIX_KEEPALIVE_PIPE", PMIX_RANK_UNDEF);
+        PMIX_INFO_LOAD(&info, PMIX_EVENT_AFFECTED_PROC, &pname, PMIX_PROC);
+        PMIx_Register_event_handler(&code, 1, &info, 1, parent_died_fn, evhandler_reg_callbk,
+                                    (void *) &xfer);
+        PMIX_WAIT_THREAD(&xfer.lock);
+        PMIX_INFO_DESTRUCT(&info);
+        PMIX_DESTRUCT_LOCK(&xfer.lock);
+    }
+
+    /* report our pid only now that the server is up and accepting
+     * connections, so that whoever waits for it can reach us as soon
+     * as it appears. This also comes before a daemonized parent is
+     * released, so the pid is in place when it exits. */
     opt = pmix_cmd_line_get_param(&results, DSCHED_CLI_REPORT_PID);
     if (NULL != opt) {
         /* if the string is a "-", then output to stdout */
@@ -589,38 +624,6 @@ int main(int argc, char *argv[])
             }
         }
     }
-
-    /* create the directory tree */
-    ret = dsched_session_dir_init();
-    if (DSCHED_SUCCESS != ret) {
-        pmix_show_help("help-dsched-runtime.txt",
-                       "dsched_init:startup:internal-failure", true,
-                       "session_dir", DSCHED_ERROR_NAME(ret), ret);
-        DSCHED_UPDATE_EXIT_STATUS(ret);
-        goto DONE;
-    }
-
-    /* setup the PMIx server library */
-    if (DSCHED_SUCCESS != (ret = dsched_server_init(&results))) {
-        /* the server code already barked, so let's be quiet */
-        dsched_globals.exit_status = DSCHED_ERR_SILENT;
-        goto DONE;
-    }
-
-    if (pmix_cmd_line_is_taken(&results, DSCHED_CLI_KEEPALIVE)) {
-        /* setup the keepalive event registration */
-        memset(&xfer, 0, sizeof(myxfer_t));
-        PMIX_CONSTRUCT_LOCK(&xfer.lock);
-        code = PMIX_ERR_JOB_TERMINATED;
-        PMIX_LOAD_PROCID(&pname, "PMIX_KEEPALIVE_PIPE", PMIX_RANK_UNDEF);
-        PMIX_INFO_LOAD(&info, PMIX_EVENT_AFFECTED_PROC, &pname, PMIX_PROC);
-        PMIx_Register_event_handler(&code, 1, &info, 1, parent_died_fn, evhandler_reg_callbk,
-                                    (void *) &xfer);
-        PMIX_WAIT_THREAD(&xfer.lock);
-        PMIX_INFO_DESTRUCT(&info);
-        PMIX_DESTRUCT_LOCK(&xfer.lock);
-    }
-
 
     /* output a message indicating we are alive, our name, and our pid -
      * or, if we daemonized, tell the waiting parent we are ready so it
