@@ -226,6 +226,17 @@ static void _query(int sd, short args, void *cbdata)
                         rc = PMIx_Info_list_add(nodeinfolist, PMIX_TOPOLOGY_INDEX,
                                                 &node->topology->index, PMIX_INT);
                     }
+                    /* and what it offers, and how it differs from that
+                     * topology, as the controller told us */
+                    if (NULL != node->available &&
+                        0 <= hwloc_bitmap_list_asprintf(&str, node->available)) {
+                        rc = PMIx_Info_list_add(nodeinfolist, PMIX_AVAIL_CPUSET, str, PMIX_STRING);
+                        free(str);
+                    }
+                    if (NULL != node->topodiff) {
+                        rc = PMIx_Info_list_add(nodeinfolist, PMIX_TOPOLOGY_DIFF, node->topodiff,
+                                                PMIX_STRING);
+                    }
                     /* convert to array */
                     rc = PMIx_Info_list_convert(nodeinfolist, &dry);
                     PMIx_Info_list_release(nodeinfolist);
@@ -233,18 +244,27 @@ static void _query(int sd, short args, void *cbdata)
                     rc = PMIx_Info_list_add(nodelist, PMIX_NODE_INFO, &dry, PMIX_DATA_ARRAY);
                     PMIX_DATA_ARRAY_DESTRUCT(&dry);
                 }
-                /* add topology info */
+                /* add each topology, with the index its nodes name it by */
                 for (k=0; k < dsched_globals.topologies.size; k++) {
+                    pmix_topology_t ptopo;
+                    void *topolist;
+
                     topo = (dsched_topology_t*)pmix_pointer_array_get_item(&dsched_globals.topologies, k);
-                    if (NULL == topo) {
+                    if (NULL == topo || NULL == topo->topo) {
                         continue;
                     }
-                    /* convert the topology to XML representation */
-                    if (0 != hwloc_topology_export_xmlbuffer(topo->topo, &str, &len, 0)) {
+                    ptopo.source = "hwloc";
+                    ptopo.topology = topo->topo;
+                    topolist = PMIx_Info_list_start();
+                    rc = PMIx_Info_list_add(topolist, PMIX_TOPOLOGY_INDEX, &topo->index, PMIX_INT);
+                    rc = PMIx_Info_list_add(topolist, PMIX_TOPOLOGY2, &ptopo, PMIX_TOPO);
+                    rc = PMIx_Info_list_convert(topolist, &dry);
+                    PMIx_Info_list_release(topolist);
+                    if (PMIX_SUCCESS != rc) {
                         continue;
                     }
-                    rc = PMIx_Info_list_add(nodelist, PMIX_HWLOC_XML_V2, str, PMIX_STRING);
-                    free(str);
+                    rc = PMIx_Info_list_add(nodelist, PMIX_TOPOLOGY_INFO, &dry, PMIX_DATA_ARRAY);
+                    PMIX_DATA_ARRAY_DESTRUCT(&dry);
                 }
                 /* convert list to array */
                 rc = PMIx_Info_list_convert(nodelist, &dry);

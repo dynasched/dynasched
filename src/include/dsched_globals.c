@@ -185,6 +185,21 @@ bool dsched_nptr_match(dsched_node_t *n1, dsched_node_t *n2)
 }
 
 
+static void topocon(dsched_topology_t *p)
+{
+    p->index = -1;
+    p->topo = NULL;
+    p->sig = NULL;
+}
+static void topodes(dsched_topology_t *p)
+{
+    if (NULL != p->topo) {
+        hwloc_topology_destroy(p->topo);
+    }
+    free(p->sig);
+}
+PMIX_CLASS_INSTANCE(dsched_topology_t, pmix_object_t, topocon, topodes);
+
 static void dsched_node_construct(dsched_node_t *node)
 {
     node->index = -1;
@@ -197,6 +212,8 @@ static void dsched_node_construct(dsched_node_t *node)
     node->slots_inuse = 0;
     node->slots_max = 0;
     node->topology = NULL;
+    node->available = NULL;
+    node->topodiff = NULL;
     node->session = NULL;
 
     node->flags = 0;
@@ -217,7 +234,16 @@ static void dsched_node_destruct(dsched_node_t *node)
         PMIx_Argv_free(node->aliases);
         node->aliases = NULL;
     }
-    /* do NOT destroy the topology */
+    if (NULL != node->topology) {
+        PMIX_RELEASE(node->topology);
+        node->topology = NULL;
+    }
+    if (NULL != node->available) {
+        hwloc_bitmap_free(node->available);
+        node->available = NULL;
+    }
+    free(node->topodiff);
+    node->topodiff = NULL;
 
     /* release the attributes */
     PMIX_LIST_DESTRUCT(&node->attributes);
