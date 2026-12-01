@@ -134,7 +134,7 @@ static dsched_regattr_input_t dsched_attributes[] = {
     {.function = "PMIx_Register_event_handler", .attrs = (char *[]){"NONE", NULL}},
     {.function = "PMIx_Deregister_event_handler", .attrs = (char *[]){"N/A", NULL}},
     {.function = "PMIx_Notify_event", .attrs = (char *[]){"NONE", NULL}},
-    {.function = "PMIx_Allocate_resources",
+    {.function = "PMIx_Allocation_request",
      .attrs = (char *[]){"PMIX_ALLOC_REQ_ID",
                          "PMIX_ALLOC_NUM_NODES",
                          "PMIX_ALLOC_NODE_LIST",
