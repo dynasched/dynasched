@@ -249,7 +249,7 @@ static void dsched_node_destruct(dsched_node_t *node)
     PMIX_LIST_DESTRUCT(&node->attributes);
 }
 
-PMIX_CLASS_INSTANCE(dsched_node_t, pmix_list_item_t,
+PMIX_CLASS_INSTANCE(dsched_node_t, pmix_object_t,
                     dsched_node_construct, dsched_node_destruct);
 
 static void sesscon(dsched_session_t *p)
