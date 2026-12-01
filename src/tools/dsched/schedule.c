@@ -81,6 +81,22 @@ void dsched_reply(dsched_req_t *req, pmix_status_t status, void *ilist)
     req->ndata = 0;
 }
 
+/* Answer the requests that repeat req as req was answered: with the grant
+ * of session, or with status */
+static void answer_followers(dsched_req_t *req, pmix_status_t status, dsched_session_t *session)
+{
+    dsched_req_item_t *item;
+
+    while (NULL != (item = (dsched_req_item_t *) pmix_list_remove_first(&req->followers))) {
+        if (NULL != session) {
+            dsched_reply(item->req, PMIX_SUCCESS, dsched_grant_info(session, item->req));
+        } else {
+            dsched_reply(item->req, status, NULL);
+        }
+        PMIX_RELEASE(item);
+    }
+}
+
 /* take a request off the queue, dropping the queue's reference */
 static void dequeue(dsched_req_t *req)
 {
@@ -311,6 +327,7 @@ static bool grant(dsched_req_t *req, dsched_alloc_t *alloc)
     free(list);
 
     dsched_reply(req, PMIX_SUCCESS, dsched_grant_info(session, req));
+    answer_followers(req, PMIX_SUCCESS, session);
     dequeue(req);
     return true;
 }
@@ -341,6 +358,7 @@ static void round_done(dsched_meta_t *mt)
                                 PMIX_NAME_PRINT(&req->requestor),
                                 PMIx_Error_string(alloc->status));
             dsched_reply(req, alloc->status, NULL);
+            answer_followers(req, alloc->status, NULL);
             dequeue(req);
             decided = true;
         }
@@ -561,15 +579,29 @@ pmix_status_t dsched_release_allocation(dsched_req_t *req)
  * What was granted stays granted until it is released. */
 void dsched_drop_requests(const pmix_proc_t *requestor)
 {
-    dsched_req_t *req, *next;
+    dsched_req_t *req, *next, *heir;
+    dsched_req_item_t *item;
     bool dropped = false;
 
     PMIX_LIST_FOREACH_SAFE(req, next, &dsched_globals.pending, dsched_req_t) {
-        if (NULL != req->cbfunc && PMIx_Check_procid(&req->requestor, requestor)) {
+        if (NULL != req->cbfunc && PMIx_Check_procid(&req->client, requestor)) {
             pmix_output_verbose(1, dsched_globals.output,
                                 "%s dropped a request from departed %s",
                                 PMIX_NAME_PRINT(&dsched_globals.myid),
                                 PMIX_NAME_PRINT(requestor));
+            /* a request that repeats it - made over another connection -
+             * still wants an answer, so it takes this one's place in the
+             * queue, with any others behind it */
+            item = (dsched_req_item_t *) pmix_list_remove_first(&req->followers);
+            if (NULL != item) {
+                heir = item->req;
+                item->req = NULL;
+                PMIX_RELEASE(item);
+                pmix_list_join(&heir->followers, pmix_list_get_end(&heir->followers),
+                               &req->followers);
+                pmix_list_insert_pos(&dsched_globals.pending, &req->super, &heir->super);
+                heir->pending = true;
+            }
             dsched_reply(req, PMIX_ERR_LOST_CONNECTION, NULL);
             dequeue(req);
             dropped = true;

@@ -246,8 +246,10 @@ typedef struct dsched_req_s {
     /** Base object so this can be put on a list */
     pmix_list_item_t super;
     dsched_event_t ev;
-    // allocation request info
+    // allocation request info: whom it is for (PMIX_REQUESTOR, when a
+    // controller passes it on), and the process that handed it to us
     pmix_proc_t requestor;
+    pmix_proc_t client;
     pmix_alloc_directive_t directive;
     // whether it is on dsched_globals.pending
     bool pending;
@@ -283,6 +285,18 @@ typedef struct dsched_req_s {
     // the hosts named by nlist and exclude, as names
     char **nodes_wanted;
     char **nodes_excluded;
+    // blocks asked for (PMIX_ALLOC_RES_BLOCK, PMIX_ALLOC_NUM_BLOCKS): the
+    // definition, retained - the site's, or a user's in the requester's
+    // scope - and how many
+    char *rblock;
+    uint64_t nblocks;
+    dsched_blockdef_t *rbdef;
+    // the session a user's definitions are looked for in, if the request
+    // names one (PMIX_ALLOC_ID)
+    char *scope;
+    // requests that repeat this one (the same user and PMIX_ALLOC_REQ_ID)
+    // while it waits: dsched_req_item_t, answered as it is
+    pmix_list_t followers;
     // who asked: the user and group PMIx established for the requester
     uint32_t uid;
     uint32_t gid;
