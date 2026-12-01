@@ -95,7 +95,9 @@ OPTIONS
 
 * ``--report-pid <arg>``: Report ``dsched``'s pid: on standard output
   (``-``), on standard error (``+``), to the pipe whose file descriptor
-  is given (an integer), or to a file (anything else). A file is
+  is given (an integer), or to a file (anything else). The pid is
+  reported only once ``dsched`` is accepting connections, so a script
+  can wait for it before running a tool such as ``dsterm``. A file is
   removed when ``dsched`` exits.
 
 * ``--report-uri <arg>``: Report ``dsched``'s PMIx URI, in the same
