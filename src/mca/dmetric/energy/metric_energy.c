@@ -105,7 +105,7 @@ static pmix_status_t mycompute(pmix_list_t *data)
         return PMIX_ERR_NOT_AVAILABLE;
     }
 
-    pmix_output_verbose(2, pmix_pmeta_base_framework.framework_output,
+    pmix_output_verbose(2, dsched_dmetric_base_framework.framework_output,
                         "%s: pmeta:pri called",
                         PMIX_NAME_PRINT(&pmix_globals.myid));
 
@@ -126,7 +126,7 @@ static pmix_status_t mycompute(pmix_list_t *data)
             continue;
         }
         if (0 == strncmp(data[n].key, PMIX_LOG_STDERR, PMIX_MAX_KEYLEN)) {
-            pmix_output_verbose(2, pmix_pmeta_base_framework.framework_output,
+            pmix_output_verbose(2, dsched_dmetric_base_framework.framework_output,
                                 "%s: pmeta:pri delivering to stderr for source %s",
                                 PMIX_NAME_PRINT(&pmix_globals.myid),
                                 (NULL == source) ? "NULL" : PMIX_NAME_PRINT(source));
@@ -141,7 +141,7 @@ static pmix_status_t mycompute(pmix_list_t *data)
                 PMIX_RELEASE(p);
             }
         } else if (0 == strncmp(data[n].key, PMIX_LOG_STDOUT, PMIX_MAX_KEYLEN)) {
-            pmix_output_verbose(2, pmix_pmeta_base_framework.framework_output,
+            pmix_output_verbose(2, dsched_dmetric_base_framework.framework_output,
                                 "%s: pmeta:pri delivering to stdout for source %s",
                                 PMIX_NAME_PRINT(&pmix_globals.myid),
                                 (NULL == source) ? "NULL" : PMIX_NAME_PRINT(source));
