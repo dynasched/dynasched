@@ -128,6 +128,13 @@ int dsched_register_params(void)
         opened = true;
     }
 
+    (void) pmix_mca_base_var_register("dsched", "dsched", "state", "verbose",
+                                      "Verbosity of the state log: at 1 or more, every "
+                                      "state a request, session or scheduling cycle "
+                                      "enters is logged, with the time",
+                                      PMIX_MCA_BASE_VAR_TYPE_INT,
+                                      &dsched_globals.state_verbose);
+
     /* register the backend verbosity */
     (void) pmix_mca_base_var_register("dsched", "pmix", NULL, "server_verbose",
                                       "Debug verbosity for backend PMIx server support",

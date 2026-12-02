@@ -448,19 +448,29 @@ HOW A REQUEST IS SCHEDULED
 --------------------------
 
 Allocation requests wait in a queue, oldest first, and are decided in
-*scheduling rounds*. A round runs whenever a request arrives or nodes
-are released. The **scheduler** (framework ``dsched``) proposes
-something from a snapshot of the pool and of the queue: to grant a
-waiting request some of the free nodes, to refuse it, or nothing - using
-**metrics** (framework ``dmetric``) to judge between the allocations it
-could make. ``dsched`` then applies the proposal: the request is
+*scheduling cycles*. A cycle runs when something happens that the
+scheduler asked to be woken for: a request arrives, nodes come free, or
+a request leaves the queue undecided. The **scheduler** (framework
+``dsched``) proposes something from a snapshot of the pool and of the
+queue: to grant a waiting request some of the free nodes, to refuse it,
+or nothing - using **metrics** (framework ``dmetric``) to judge between
+the allocations it could make. ``dsched`` then checks the proposal
+against the pool as it is by then, and applies it: the request is
 answered, and leaves the queue.
 
-A round that decided a request is followed by another, since the next
-one may now be decided too. Only one round runs at a time, so a
-proposal is always applied to the state it was made from. One scheduler
-decides: an installation may hold many, and the highest-priority one
-that offers itself is used. The ``dsched`` MCA parameter names it.
+A cycle that decided a request is followed by another, since the next
+one may now be decided too. Only one cycle runs at a time. One
+scheduler decides: an installation may hold many, and the
+highest-priority one that offers itself is used. The ``dsched`` MCA
+parameter names it.
+
+Every step is a state in one of three state machines: one for each
+request, from its arrival to its answer; one for each allocation
+(session), from its grant to its end; and one for each cycle. The core's
+states are the same whichever scheduler runs, and a scheduler adds its
+own steps to the cycle. Setting the ``dsched_state_verbose`` MCA
+parameter to 1 logs every state entered, with the time: a trace of what
+``dsched`` did with each request, and when.
 
 DynaSched includes these frameworks and plugins:
 

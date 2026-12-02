@@ -473,6 +473,16 @@ int main(int argc, char *argv[])
     // initialize the list of connected tools
     PMIX_CONSTRUCT(&dsched_globals.tools, pmix_list_t);
 
+    /* the state machines, with the core's states - before a scheduler is
+     * selected, so that it adds its own and replaces none */
+    dsched_state_init();
+    ret = dsched_register_states();
+    if (PMIX_SUCCESS != ret) {
+        PMIX_ERROR_LOG(ret);
+        error = "register core states";
+        goto DONE;
+    }
+
     // setup the frameworks
     ret = pmix_mca_base_framework_open(&dsched_dsched_base_framework,
                                        PMIX_MCA_BASE_OPEN_DEFAULT);

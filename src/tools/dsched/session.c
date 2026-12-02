@@ -15,6 +15,7 @@
 
 #include "src/event/event-internal.h"
 #include "src/runtime/dsched_blocks.h"
+#include "src/runtime/dsched_state.h"
 #include "src/tools/dsched/dsched.h"
 #include "src/util/dsched_time.h"
 
@@ -61,7 +62,7 @@ static dsched_blockdef_t *find_def(dsched_req_t *req)
  * PMIX_ALLOC_REQ_ID - is that request: a retry, say, by a requester that
  * could not tell whether it was heard. It is never granted twice. If the
  * first was granted, the repeat is given its answer now; if it is still
- * waiting - for a round, or for the controller to instantiate its grant -
+ * waiting - for a cycle, or for the controller to instantiate its grant -
  * the repeat waits with it and is answered as it is. True if req was
  * taken care of so. */
 static bool repeated(dsched_req_t *req)
@@ -93,6 +94,7 @@ static bool repeated(dsched_req_t *req)
                                 PMIX_NAME_PRINT(&dsched_globals.myid), req->user_refid,
                                 PMIX_NAME_PRINT(&req->requestor), session->alloc_refid);
             dsched_reply(req, PMIX_SUCCESS, dsched_grant_info(session, req));
+            dsched_req_finished(req);
             PMIX_RELEASE(req);
             return true;
         }
@@ -150,15 +152,17 @@ static void take_uint32(const pmix_info_t *info, uint32_t *dest, bool *given,
 }
 #endif
 
-static void request_init(int fd, short args, void *cbdata)
+/* RECEIVED: read a request, and check it asks for something that can be
+ * had. It goes on VALIDATED, or REFUSED; either way the reference it was
+ * created with goes with it. */
+void dsched_req_received(dsched_state_caddy_t *cd)
 {
-    dsched_req_t *req = (dsched_req_t*)cbdata;
+    dsched_req_t *req = cd->req;
     size_t n;
     uint64_t u64;
     pmix_status_t rc, rcerr = PMIX_SUCCESS;
-    bool notwaiting = false, have_ouid = false, unplaceable = false;
+    bool have_ouid = false, unplaceable = false;
     uint32_t ouid = 0, ogid = 0;
-    DSCHED_HIDE_UNUSED_PARAMS(fd, args);
 
     pmix_output_verbose(2, dsched_globals.pmix_output,
                         "%s scheduler:dsched: init request",
@@ -341,7 +345,7 @@ static void request_init(int fd, short args, void *cbdata)
             not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_NOT_WAITING)) {
-            notwaiting = true;
+            req->notwaiting = true;
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_USERID)) {
             /* PMIx stamps the requester's user and group on every request
@@ -431,11 +435,31 @@ static void request_init(int fd, short args, void *cbdata)
 
     if (PMIX_SUCCESS != rcerr) {
         // inform them of the error, regardless of waiting or not
-        dsched_reply(req, rcerr, NULL);
-        // cannot continue processing the request
-        PMIX_RELEASE(req);
+        req->status = rcerr;
+        DSCHED_ACTIVATE_REQ_STATE(req, DSCHED_REQ_STATE_REFUSED);
         return;
     }
+    DSCHED_ACTIVATE_REQ_STATE(req, DSCHED_REQ_STATE_VALIDATED);
+}
+
+/* REFUSED: tell the requester why, and the request is done with - the
+ * reference it was created with goes */
+void dsched_req_refused(dsched_state_caddy_t *cd)
+{
+    dsched_req_t *req = cd->req;
+
+    dsched_reply(req, req->status, NULL);
+    dsched_req_finished(req);
+    PMIX_RELEASE(req);
+}
+
+/* VALIDATED: act on a request. One to be scheduled joins the queue, in
+ * the core's order, and goes on QUEUED; one that can be carried out now -
+ * a release, a cancel - is, and is answered. */
+void dsched_req_validated(dsched_state_caddy_t *cd)
+{
+    dsched_req_t *req = cd->req;
+    pmix_status_t rc;
 
     switch (req->directive) {
     case PMIX_ALLOC_NEW:
@@ -446,7 +470,7 @@ static void request_init(int fd, short args, void *cbdata)
          * with - and if they are waiting, answer when it is decided */
         pmix_list_append(&dsched_globals.pending, &req->super);
         req->pending = true;
-        if (notwaiting) {
+        if (req->notwaiting) {
             /* need to reply to requestor so they don't hang. That is the
              * one reply the request gets, so it says what the allocation
              * will be called - the grant reaches the runtime by the
@@ -460,42 +484,50 @@ static void request_init(int fd, short args, void *cbdata)
             }
             dsched_reply(req, PMIX_SUCCESS, ack);
         }
-        dsched_schedule_requests();
+        DSCHED_ACTIVATE_REQ_STATE(req, DSCHED_REQ_STATE_QUEUED);
         return;
 
     case PMIX_ALLOC_RELEASE:
         rc = dsched_release_allocation(req);
         if (PMIX_OPERATION_IN_PROGRESS != rc) {
+            if (PMIX_SUCCESS == rc) {
+                DSCHED_ACTIVATE_REQ_STATE(req, DSCHED_REQ_STATE_APPLIED);
+            }
             dsched_reply(req, rc, NULL);
+            dsched_req_finished(req);
         }
         PMIX_RELEASE(req);
         if (PMIX_SUCCESS == rc) {
             // the freed nodes may meet the request at the head of the queue
-            dsched_schedule_requests();
+            dsched_cycle_trigger(DSCHED_TRIGGER_FREED);
         }
         return;
 
     case PMIX_ALLOC_EXTEND:
-        dsched_extend_request(req, notwaiting);
+        dsched_extend_request(req);
         return;
 
     case PMIX_ALLOC_REQ_CANCEL: {
         void *ilist = NULL;
 
         rc = dsched_cancel_request(req, &ilist);
+        if (PMIX_SUCCESS == rc) {
+            DSCHED_ACTIVATE_REQ_STATE(req, DSCHED_REQ_STATE_APPLIED);
+        }
         dsched_reply(req, rc, ilist);
+        dsched_req_finished(req);
         PMIX_RELEASE(req);
         if (PMIX_SUCCESS == rc) {
             // what was waiting behind it may be decided now
-            dsched_schedule_requests();
+            dsched_cycle_trigger(DSCHED_TRIGGER_LEFT);
         }
         return;
     }
 
     default:
         // reacquiring, lending: not supported yet
-        dsched_reply(req, PMIX_ERR_NOT_SUPPORTED, NULL);
-        PMIX_RELEASE(req);
+        req->status = PMIX_ERR_NOT_SUPPORTED;
+        DSCHED_ACTIVATE_REQ_STATE(req, DSCHED_REQ_STATE_REFUSED);
         return;
     }
 }
@@ -521,7 +553,8 @@ pmix_status_t dsched_alloc_fn(const pmix_proc_t *client,
     req->cbfunc = cbfunc;
     req->cbdata = cbdata;
     time(&req->received);
-    DSCHED_THREADSHIFT(req, dsched_globals.evbase, request_init);
+    DSCHED_ACTIVATE_REQ_STATE(req, DSCHED_REQ_STATE_RECEIVED);
+    // the machine has it now, with the reference it was created with
     return PMIX_SUCCESS;
 }
 
@@ -684,7 +717,7 @@ static void session_control(int fd, short args, void *cbdata)
     PMIX_RELEASE(req);
     if (PMIX_SUCCESS == rc) {
         // the freed blocks may meet the request at the head of the queue
-        dsched_schedule_requests();
+        dsched_cycle_trigger(DSCHED_TRIGGER_FREED);
     }
 }
 
