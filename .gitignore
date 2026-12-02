@@ -102,6 +102,10 @@ test/unit/test_time
 test/unit/test_state
 examples/alloc_new
 examples/alloc_release
+examples/alloc_extend
+examples/alloc_cancel
+examples/alloc_show
+examples/alloc_block
 src/tools/dsched_info/dsched-info
 src/tools/dsterm/dsterm
 
