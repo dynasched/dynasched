@@ -95,6 +95,8 @@ typedef struct dsched_session_s {
     pmix_pointer_array_t blocks; // dsched_block_t granted, each one retained
     // instantiated on our controller, which reports when it ends
     bool on_rte;
+    // released, and held until the controller reports it complete
+    bool returning;
     // the request granted it, retained while the controller is asked to
     // instantiate it: it is answered once the controller has
     struct dsched_req_s *answering;

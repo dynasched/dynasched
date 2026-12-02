@@ -202,6 +202,16 @@ what it wants done by the directive it passes:
    ``PMIX_ERR_BAD_PARAM``, with nothing released. The freed nodes go to
    the requests waiting for them.
 
+   What a runtime runs is free only once the runtime has given it back.
+   So a session the system controller instantiated, released whole, is
+   held until the controller reports it complete (see `Session
+   control`_). A release the controller passed on is answered at once,
+   and the controller acts on the answer; a release made any other way
+   directs the controller to terminate the session
+   (``PMIX_SESSION_TERMINATE``), and is answered with its outcome. A
+   release of some of such a session's nodes still frees them when it
+   is answered.
+
 Any other directive is refused with ``PMIX_ERR_NOT_SUPPORTED``.
 
 ``dsched`` also accepts ``PMIX_ALLOC_TIME``, ``PMIX_ALLOC_QUEUE`` and
@@ -271,7 +281,17 @@ the user ``dsched`` runs as may send it: anyone else is refused with
 Session control
 ^^^^^^^^^^^^^^^
 
-A session-control request (``PMIx_Session_control()``) is refused with
+The system controller reports that a session it instantiated for
+``dsched`` is over, and everything it held recovered, with
+``PMIx_Session_control()`` and ``PMIX_SESSION_COMPLETE``, naming the
+session by its id and each job that ran in it
+(``PMIX_JOB_INFO_ARRAY``, with ``PMIX_NSPACE`` and
+``PMIX_JOB_TERM_STATUS``). ``dsched`` then frees what the session held.
+Only the system controller may report a session complete; anyone else
+is refused with ``PMIX_ERR_NO_PERMISSIONS``, and a session ``dsched``
+does not know is ``PMIX_ERR_NOT_FOUND``.
+
+Any other session-control request is refused with
 ``PMIX_ERR_NOT_SUPPORTED``: none is implemented yet.
 
 Defining resource blocks
@@ -491,7 +511,12 @@ scheduler does is not there yet:
 
 * The ``energy`` metric and the ``stdfd`` logger do nothing yet.
 
-* No session control is implemented.
+* Of session control, only a controller's report that a session is
+  complete is implemented.
+
+* A release of some of a session's nodes frees them when it is answered,
+  not when the runtime has given them back: there is not yet a way for
+  the runtime to say it has given back part of a session.
 
 
 FILES
