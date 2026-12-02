@@ -275,17 +275,29 @@ PRRTE, that partner now exists, and the effort has been revived.
 Status
 ------
 
-DynaSched is under development. Today ``dsched`` grants and releases
-whole nodes, first in first out. :ref:`dynasched(7)
-<man7-dynasched>` lists what is and is not yet implemented, and is
-kept current.
+DynaSched is under development. Today ``dsched``:
+
+* grants resource blocks - whole nodes by default, or the blocks a site
+  or a user defines - first in first out;
+* carries out the whole life of an allocation: a new allocation, an
+  extension with more resources or more time, the release of all of it
+  or of some of its nodes, time given back or a limit set, and the
+  cancelling of a request still waiting;
+* works with PRRTE as its runtime, which instantiates, extends, shrinks
+  and ends the sessions ``dsched`` directs it to, and tells ``dsched``
+  when resources are free again.
+
+:ref:`dynasched(7) <man7-dynasched>` lists what is and is not yet
+implemented, and is kept current.
 
 The near-term plan is:
 
-* to complete the simple reference schedulers: FIFO, and a batch
-  scheduler extended for dynamic requests;
-* to add more sophisticated algorithms, such as LRH, as further
-  reference points;
+* to give every algorithm the same foundation: the state machines a
+  scheduler's own steps plug into, a platform clock, a committed
+  schedule that knows about time, and a way for a scheduler to return
+  many decisions at once;
+* to add reference algorithms that use them: a backfilling scheduler
+  first, then more sophisticated ones such as LRH;
 * to support DMR as the first outside user.
 
 Running ``dsched`` privileged, to serve unprivileged clients, relies on
