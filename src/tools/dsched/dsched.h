@@ -69,7 +69,14 @@ extern pmix_status_t dsched_resource_block_fn(const pmix_proc_t *requestor,
                                               const pmix_resource_unit_t *units, size_t nunits,
                                               const pmix_info_t *info, size_t ninfo,
                                               pmix_op_cbfunc_t cbfunc, void *cbdata);
-extern void dsched_blocks_drop_scope(const char *scope);
+/* The key of the scope a requester's own block definitions are kept in:
+ * sessionID, if it names one of our sessions, else the requester's
+ * namespace */
+typedef char dsched_scope_t[PMIX_MAX_NSLEN + 3];
+extern void dsched_blocks_scope(uint32_t sessionID, const pmix_proc_t *requestor,
+                                dsched_scope_t key);
+/* The definitions made in a session go when it ends */
+extern void dsched_blocks_drop_session(uint32_t sessionID);
 extern pmix_status_t dsched_blocks_query(const char *key, const pmix_query_t *q,
                                          const pmix_proc_t *requestor, void *results);
 

@@ -42,19 +42,17 @@ static bool relay_trusted(const dsched_req_t *req)
 }
 
 /* The definition a request's PMIX_ALLOC_RES_BLOCK names: the site's, or
- * one of the requester's own - in the session the request names, else the
- * requester's */
+ * one of the requester's own - in the session it runs in (the
+ * PMIX_SESSION_ID its controller adds), else in its namespace */
 static dsched_blockdef_t *find_def(dsched_req_t *req)
 {
     dsched_blockdef_t *def;
+    dsched_scope_t scope;
 
     def = dsched_blockdef_find(&dsched_globals.blockdefs, req->rblock, NULL);
-    if (NULL == def && NULL != req->scope) {
-        def = dsched_blockdef_find(&dsched_globals.userdefs, req->rblock, req->scope);
-    }
     if (NULL == def) {
-        def = dsched_blockdef_find(&dsched_globals.userdefs, req->rblock,
-                                   req->requestor.nspace);
+        dsched_blocks_scope(req->sessionID, &req->requestor, scope);
+        def = dsched_blockdef_find(&dsched_globals.userdefs, req->rblock, scope);
     }
     return def;
 }
@@ -378,9 +376,6 @@ static void request_init(int fd, short args, void *cbdata)
             } else {
                 if (0 == req->nblocks) {
                     req->nblocks = 1;
-                }
-                if (NULL != req->alloc_refid) {
-                    req->scope = strdup(req->alloc_refid);
                 }
                 req->rbdef = find_def(req);
                 if (NULL == req->rbdef) {
