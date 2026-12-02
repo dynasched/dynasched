@@ -27,7 +27,7 @@
 ACLOCAL_AMFLAGS = -I config
 
 #SUBDIRS = config contrib include src etc bindings docs
-SUBDIRS = config contrib docs include src test
+SUBDIRS = config contrib docs include src test examples
 
 AM_DISTCHECK_CONFIGURE_FLAGS = --disable-dlopen
 

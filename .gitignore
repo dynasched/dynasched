@@ -100,6 +100,8 @@ src/tools/dsched/dsched
 test/unit/test_blocks
 test/unit/test_time
 test/unit/test_state
+examples/alloc_new
+examples/alloc_release
 src/tools/dsched_info/dsched-info
 src/tools/dsterm/dsterm
 
