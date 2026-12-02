@@ -76,37 +76,49 @@ Everything ``dsched`` grants is a whole number of *resource blocks*.
 Each node is cut into blocks as soon as its inventory is known.
 
 **The site's blocks** are defined with the MCA parameter
-``dsched_resource_blocks``. The block named ``mau`` is the *minimum
-allocatable unit*: what a request for some number of cpus is granted
-in. It is one whole node unless the site says otherwise - for example,
-``mau:core=4`` makes it four cores of one package. The syntax, and how
-nodes are cut into blocks, are described under RESOURCE BLOCKS in
-:ref:`dynasched(7) <man7-dynasched>`.
+``dsched_resource_blocks``, as ``name:type=count[,type=count...]``,
+separated by ``;`` - or in a file, one per line, named as
+``file://<path>``. The types are:
+
+* ``node``, ``package`` and ``numa``: a whole one of each. A block of
+  one of these names nothing else;
+* ``core`` and ``hwt`` (hardware threads) - a block counts one or the
+  other, not both;
+* ``gpu``, ``network`` (any NIC) and ``block`` (a block device).
+
+Memory is not scheduled yet. For example::
+
+    mau:node=1;gpu1:core=8,gpu=1;half:package=1
+
+The block named ``mau`` is the *minimum allocatable unit*: what a
+request for some number of cpus is granted in. It must be defined, and
+by default it is ``mau:node=1``, one whole node - ``mau:core=4`` would
+make it four cores of one package. Definitions that cannot be read
+stop ``dsched`` at startup, saying why.
+
+**How nodes are cut.** Every node is cut into the whole node, and into
+blocks of each definition. Each block takes units of the node until no
+more whole blocks can be made; what is left over stays idle. By
+default a block takes units from one package only, so a package whose
+cores do not divide evenly into blocks leaves the rest idle rather
+than pair them with another package's; ``dsched_blocks_span_packages``
+lets a block span packages. Blocks of different definitions overlap,
+so a block is free only while none of its units is held: once a
+node's ``gpu1`` block is granted, the whole node cannot be. A node
+whose topology was not reported has no inventory, and can be allocated
+only whole. ``dsched -v`` shows how many blocks of each definition
+every node was cut into.
 
 **A user's own blocks** are defined with ``PMIx_Resource_block()``. The
 call goes to the user's controller, which passes it on to ``dsched``,
 saying who the user is (``PMIX_REQUESTOR``) and which session it runs
-in (``PMIX_SESSION_ID``). A user's block is named within that session:
-two jobs in one session see the same blocks, and jobs in different
-sessions can use the same name for different things. It is the
-session, not any one allocation, that names them, because a session
+in (``PMIX_SESSION_ID``). The block is named within that session. It is
+the session, not any one allocation, that names it, because a session
 can be made of several allocation operations - an extension adds one -
-and its blocks are wanted for every request made from it. A user that
-runs in no session of ``dsched``'s, such as a tool, or a job in the
-DVM's default session, keeps its blocks under its own namespace. A
-session's blocks go when the session ends.
-
-A user's block is granted as the blocks of the minimum allocatable unit
-that hold it, since only whole units are allocated.
-
-**What can be asked.** Anyone can ask ``dsched`` with
-``PMIx_Query_info()`` for:
-
-* ``PMIX_QUERY_MIN_ALLOC_UNIT``: the minimum allocatable unit, as an
-  array of ``pmix_resource_unit_t``;
-* ``PMIX_QUERY_RES_BLOCKS``: the names of the site's blocks and of the
-  requester's own;
-* ``PMIX_QUERY_RES_BLOCK_DEF``: what one of them holds.
+and its blocks are wanted for every request made from it. A user's
+block is granted as the blocks of the minimum allocatable unit that
+hold it. :ref:`label-requesting-allocations` describes defining and
+asking for them, and the queries about blocks.
 
 
 How a request reaches dsched
@@ -140,11 +152,9 @@ it for a scheduling cycle. A request ``dsched`` could never meet is
 refused at once, and one that names resources it cannot place yet, such
 as specific cpus or memory, is refused rather than silently ignored.
 
-A request to extend an allocation waits ahead of every request for a
-new one: a running job's growth comes first. A waiting request can be
-cancelled (``PMIX_ALLOC_REQ_CANCEL``), by its request id or by the
-allocation id it is waiting under. One already granted is released
-instead, and the cancel says so with ``PMIX_ERR_EXISTS``.
+:ref:`label-requesting-allocations` describes every kind of request -
+growing, giving back and cancelling as well as asking - from the
+requester's side.
 
 
 Granting: the directive, then the answer
@@ -297,6 +307,14 @@ either change (``PMIX_SESSION_REDUCE``, ``PMIX_SESSION_EXTEND``).
 
 A request waiting for resources held this way is granted as soon as the
 report frees them.
+
+Only the system controller may report a session complete or returned:
+anyone else is refused with ``PMIX_ERR_NO_PERMISSIONS``, and a session
+``dsched`` does not know is ``PMIX_ERR_NOT_FOUND``. A report of
+completion names each job that ran in the session
+(``PMIX_JOB_INFO_ARRAY``, with ``PMIX_NSPACE`` and
+``PMIX_JOB_TERM_STATUS``), which ``dsched`` logs. Any other session
+control sent to ``dsched`` is refused with ``PMIX_ERR_NOT_SUPPORTED``.
 
 
 What is not there yet
