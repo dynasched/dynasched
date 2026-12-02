@@ -139,6 +139,15 @@ what it wants done by the directive it passes:
    ``PMIX_ALLOC_MEM_SIZE``) is refused with ``PMIX_ERR_NOT_SUPPORTED``:
    those are not scheduled yet.
 
+   ``PMIX_ALLOC_TIME`` says how long the allocation may run, as
+   ``[[[[months:]days:]hours:]minutes:]seconds`` - so ``90`` and
+   ``1:30`` are both a minute and a half, and a month is 30 days. It is
+   passed to the system controller with the session, and the controller
+   enforces it: at the limit it ends the session, and reports it
+   complete. A time that is not of that form is refused with
+   ``PMIX_ERR_BAD_PARAM``. There is no default limit, and no longest
+   one, yet.
+
    A request that repeats one already made - the same user and the same
    ``PMIX_ALLOC_REQ_ID``, as a retry would - is that request, and is
    never granted twice: it is given the first one's answer, waiting for
@@ -192,6 +201,33 @@ what it wants done by the directive it passes:
    An allocation is held until it is released. It is not released when
    its requester disconnects.
 
+``PMIX_ALLOC_EXTEND``
+   Extend an allocation, named by ``PMIX_ALLOC_ID`` - or, naming none,
+   the requester's own: the session it runs in, which a system
+   controller passing the request on gives as ``PMIX_SESSION_ID``. A
+   requester in no session of ``dsched``'s that names no allocation is
+   refused with ``PMIX_ERR_BAD_PARAM``. Only root and the user who was
+   granted the allocation may extend it.
+
+   An extension asks for more resources, in the terms a new allocation
+   uses, for more time (``PMIX_ALLOC_TIME``), or both; one that asks
+   for neither is refused with ``PMIX_ERR_BAD_PARAM``. More resources
+   are scheduled like a new allocation, except that an extension waits
+   ahead of every new allocation, and behind any earlier extension: a
+   running job's growth comes first. More time alone is granted at
+   once: nothing limits it yet. The time is counted from when the
+   extension is applied.
+
+   With a system controller attached, ``dsched`` directs it to extend
+   the session (``PMIX_SESSION_EXTEND``), giving the resources added
+   (``PMIX_SESSION_RESOURCES``, as for a grant), the time, the
+   ``PMIX_ALLOC_ID`` and the requester, and answers once the controller
+   has done so. If the controller refuses, the extension is undone and
+   the requester is given the controller's error. The answer is that of
+   a grant, describing only what the extension added. If the allocation
+   ends while an extension waits, the extension is answered
+   ``PMIX_ERR_NOT_FOUND``.
+
 ``PMIX_ALLOC_RELEASE``
    Release an allocation, named by ``PMIX_ALLOC_ID`` (or by
    ``PMIX_SESSION_ID``) - or, if the request also names hosts in
@@ -201,6 +237,11 @@ what it wants done by the directive it passes:
    does not hold is ``PMIX_ERR_NOT_FOUND``, and a host that is not in it
    ``PMIX_ERR_BAD_PARAM``, with nothing released. The freed nodes go to
    the requests waiting for them.
+
+   A release that names hosts and no allocation releases each host from
+   the allocation that holds it. Every host must be in one of
+   ``dsched``'s allocations, and each of those must be the requester's
+   to release; otherwise nothing is released.
 
    What a runtime runs is free only once the runtime has given it back.
    So a session the system controller instantiated, released whole, is
@@ -218,9 +259,22 @@ what it wants done by the directive it passes:
    session's nodes: nothing yet directs a controller to release part of
    a session, so any other is refused with ``PMIX_ERR_NOT_SUPPORTED``.
 
+``PMIX_ALLOC_REQ_CANCEL``
+   Cancel a request that is waiting: the one the requester's user made
+   under ``PMIX_ALLOC_REQ_ID``, or every request waiting under
+   ``PMIX_ALLOC_ID`` - a new allocation that was told the id it will be
+   granted under, or an extension of the allocation with that id. A
+   request is its user's to cancel, or root's. The cancelled request,
+   if its requester is waiting, is answered ``PMIX_ERR_JOB_CANCELED``,
+   and the cancel ``PMIX_SUCCESS``. A request id the user made several
+   requests under is refused with ``PMIX_ERR_BAD_PARAM``. A request
+   granted already is not cancelled but released: the cancel is
+   answered ``PMIX_ERR_EXISTS``, with the ``PMIX_ALLOC_ID`` to release.
+   Otherwise it is ``PMIX_ERR_NOT_FOUND``.
+
 Any other directive is refused with ``PMIX_ERR_NOT_SUPPORTED``.
 
-``dsched`` also accepts ``PMIX_ALLOC_TIME``, ``PMIX_ALLOC_QUEUE`` and
+``dsched`` also accepts ``PMIX_ALLOC_QUEUE`` and
 the request's other standard attributes, but does not yet act on them,
 and says so in its output. A string or numeric
 attribute whose value is not of the type PMIx defines for it is an
@@ -502,19 +556,20 @@ DynaSched is under development. ``dsched`` grants and releases
 resource blocks from its pool, first in first out, but much of what a
 scheduler does is not there yet:
 
-* Only ``PMIX_ALLOC_NEW`` and ``PMIX_ALLOC_RELEASE`` are carried out.
-  Of a request's attributes, only the number of nodes, cpus and blocks
-  and the hosts to use or exclude are acted on: there is no time limit,
-  queue, preemption, dependency or deferred start, and memory is not
-  scheduled.
+* New allocations, extensions, releases and cancels are carried out;
+  reacquiring and lending resources are not. Of a request's
+  attributes, only the number of nodes, cpus and blocks, the hosts to
+  use or exclude, and the time limit are acted on: there is no queue,
+  preemption, dependency or deferred start, and memory is not
+  scheduled. A time limit is passed to the runtime as asked, with no
+  default and no longest.
 
 * The pool is fixed at startup. Nodes the system controller gains or
   loses afterwards are not seen.
 
-* A grant is instantiated by the system controller, but an allocation
-  is not yet extended by session control. PRRTE accepts a grant that
-  holds whole nodes, and refuses one that holds part of a node until it
-  can give a session part of a node.
+* PRRTE accepts a grant or an extension that holds whole nodes, and
+  refuses one that holds part of a node until it can give a session
+  part of a node.
 
 * An allocation is held until it is released, even if its holder goes
   away.

@@ -100,6 +100,9 @@ typedef struct dsched_session_s {
     // the request granted it, retained while the controller is asked to
     // instantiate it: it is answered once the controller has
     struct dsched_req_s *answering;
+    // when its time limit runs out, or 0 if it has none. The runtime
+    // enforces the limit; this is what we expect of it
+    time_t ends;
 } dsched_session_t;
 DSCHED_EXPORT PMIX_CLASS_DECLARATION(dsched_session_t);
 
@@ -282,6 +285,7 @@ typedef struct dsched_req_s {
     char *cpulist;
     float memsize;
     char *time;         // length of time allocation should be granted for
+    long timelimit;     // ...in seconds, or -1 if the request gave none
     char *queue;
     bool preemptible;   // jobs in allocation are preemptible
     char *lend;
@@ -330,6 +334,8 @@ typedef struct dsched_req_s {
     // the PMIX_ALLOC_ID it is granted under, if it was given one before
     // the grant - a request that does not wait is told it at once
     char *grant_id;
+    // an EXTEND: the session it grows, retained
+    struct dsched_session_s *target;
     // time request was received
     time_t received;
     // assigned allocation - array of resources

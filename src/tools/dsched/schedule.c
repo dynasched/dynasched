@@ -32,6 +32,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "src/util/pmix_argv.h"
 #include "src/util/pmix_output.h"
@@ -120,10 +121,24 @@ char *dsched_new_alloc_id(void)
     return id;
 }
 
-/* A session is over: what it holds is free, and the blocks its users
- * defined in it go */
+/* A session is over: what it holds is free, the blocks its users defined
+ * in it go, and a request to extend it has nothing left to extend */
 void dsched_end_session(dsched_session_t *session)
 {
+    dsched_req_t *req, *next;
+
+    PMIX_LIST_FOREACH_SAFE(req, next, &dsched_globals.pending, dsched_req_t) {
+        if (session != req->target) {
+            continue;
+        }
+        pmix_output_verbose(1, dsched_globals.output,
+                            "%s %s has ended - dropped a request from %s to extend it",
+                            PMIX_NAME_PRINT(&dsched_globals.myid), session->alloc_refid,
+                            PMIX_NAME_PRINT(&req->requestor));
+        dsched_reply(req, PMIX_ERR_NOT_FOUND, NULL);
+        answer_followers(req, PMIX_ERR_NOT_FOUND, NULL);
+        dequeue(req);
+    }
     dsched_blocks_drop_session(session->session_id);
     if (0 <= session->index) {
         pmix_pointer_array_set_item(&dsched_globals.sessions, session->index, NULL);
@@ -222,10 +237,13 @@ static pmix_status_t node_grant(dsched_session_t *session, dsched_node_t *node, 
     return rc;
 }
 
-/* The answer that describes a grant: its ids, its nodes, and what it holds
- * on each. Built afresh each time it is asked for, so that a duplicate of
- * the request can be given the same answer */
-void *dsched_grant_info(dsched_session_t *session, dsched_req_t *req)
+/* The answer that describes what a session was granted - all of it, or
+ * one extension of it: its ids, the nodes, and what it holds on each. An
+ * extension of time alone names no nodes. refid is the PMIX_ALLOC_REQ_ID
+ * the request was made under, if any */
+static void *grant_info_of(dsched_session_t *session, dsched_req_t *req,
+                           pmix_pointer_array_t *nodelist, pmix_pointer_array_t *blocks,
+                           const char *refid)
 {
     dsched_node_t *node;
     dsched_block_t *b;
@@ -237,8 +255,8 @@ void *dsched_grant_info(dsched_session_t *session, dsched_req_t *req)
     int n;
 
     nodes = PMIx_Info_list_start();
-    for (n = 0; n < session->nodes.size; n++) {
-        node = (dsched_node_t *) pmix_pointer_array_get_item(&session->nodes, n);
+    for (n = 0; n < nodelist->size; n++) {
+        node = (dsched_node_t *) pmix_pointer_array_get_item(nodelist, n);
         if (NULL == node) {
             continue;
         }
@@ -246,8 +264,8 @@ void *dsched_grant_info(dsched_session_t *session, dsched_req_t *req)
         ++nnodes;
         (void) node_grant(session, node, nodes);
     }
-    for (n = 0; n < session->blocks.size; n++) {
-        b = (dsched_block_t *) pmix_pointer_array_get_item(&session->blocks, n);
+    for (n = 0; n < blocks->size; n++) {
+        b = (dsched_block_t *) pmix_pointer_array_get_item(blocks, n);
         if (NULL != b) {
             ncpus += (uint64_t) b->ncpus;
         }
@@ -258,17 +276,19 @@ void *dsched_grant_info(dsched_session_t *session, dsched_req_t *req)
     ilist = PMIx_Info_list_start();
     PMIx_Info_list_add(ilist, PMIX_ALLOC_ID, session->alloc_refid, PMIX_STRING);
     PMIx_Info_list_add(ilist, PMIX_SESSION_ID, &session->session_id, PMIX_UINT32);
-    PMIx_Info_list_add(ilist, PMIX_ALLOC_NODE_LIST, (NULL == list) ? "" : list, PMIX_STRING);
-    PMIx_Info_list_add(ilist, PMIX_ALLOC_NUM_NODES, &nnodes, PMIX_UINT64);
-    PMIx_Info_list_add(ilist, PMIX_ALLOC_NUM_CPUS, &ncpus, PMIX_UINT64);
-    rc = PMIx_Info_list_convert(nodes, &darray);
-    if (PMIX_SUCCESS == rc) {
-        PMIx_Info_list_add(ilist, PMIX_ALLOC_NODE_RESOURCES, &darray, PMIX_DATA_ARRAY);
-        PMIX_DATA_ARRAY_DESTRUCT(&darray);
+    if (0 < nnodes || nodelist == &session->nodes) {
+        PMIx_Info_list_add(ilist, PMIX_ALLOC_NODE_LIST, (NULL == list) ? "" : list, PMIX_STRING);
+        PMIx_Info_list_add(ilist, PMIX_ALLOC_NUM_NODES, &nnodes, PMIX_UINT64);
+        PMIx_Info_list_add(ilist, PMIX_ALLOC_NUM_CPUS, &ncpus, PMIX_UINT64);
+        rc = PMIx_Info_list_convert(nodes, &darray);
+        if (PMIX_SUCCESS == rc) {
+            PMIx_Info_list_add(ilist, PMIX_ALLOC_NODE_RESOURCES, &darray, PMIX_DATA_ARRAY);
+            PMIX_DATA_ARRAY_DESTRUCT(&darray);
+        }
     }
     PMIx_Info_list_release(nodes);
-    if (NULL != session->user_refid) {
-        PMIx_Info_list_add(ilist, PMIX_ALLOC_REQ_ID, session->user_refid, PMIX_STRING);
+    if (NULL != refid) {
+        PMIx_Info_list_add(ilist, PMIX_ALLOC_REQ_ID, refid, PMIX_STRING);
     }
 #ifdef PMIX_ALLOC_UID
     /* whom the allocation is for, if the request said: a requester
@@ -284,6 +304,28 @@ void *dsched_grant_info(dsched_session_t *session, dsched_req_t *req)
 #endif
     free(list);
     return ilist;
+}
+
+/* The answer that describes a session's grant. Built afresh each time it
+ * is asked for, so that a duplicate of the request can be given the same
+ * answer */
+void *dsched_grant_info(dsched_session_t *session, dsched_req_t *req)
+{
+    return grant_info_of(session, req, &session->nodes, &session->blocks, session->user_refid);
+}
+
+/* A session's time limit now starts: the runtime counts it from when it
+ * applies it, an extension's included */
+static void start_limit(dsched_session_t *session, const dsched_req_t *req)
+{
+    if (NULL == req || 0 > req->timelimit) {
+        return;
+    }
+    session->ends = time(NULL) + (time_t) req->timelimit;
+    pmix_output_verbose(2, dsched_globals.output,
+                        "%s %s may run for %ld more seconds",
+                        PMIX_NAME_PRINT(&dsched_globals.myid), session->alloc_refid,
+                        req->timelimit);
 }
 
 /* Directing the controller to instantiate a granted session */
@@ -324,6 +366,7 @@ static void instantiated(int sd, short args, void *cbdata)
     session->answering = NULL;
     if (PMIX_SUCCESS == cd->status) {
         session->on_rte = true;
+        start_limit(session, req);
         pmix_output_verbose(1, dsched_globals.output,
                             "%s %s instantiated as session %u by %s",
                             PMIX_NAME_PRINT(&dsched_globals.myid), session->alloc_refid,
@@ -417,6 +460,10 @@ static pmix_status_t instantiate(dsched_session_t *session, dsched_req_t *req)
     if (NULL != session->user_refid) {
         PMIx_Info_list_add(dirs, PMIX_ALLOC_REQ_ID, session->user_refid, PMIX_STRING);
     }
+    /* how long it may run: the runtime enforces it */
+    if (NULL != req->time) {
+        PMIx_Info_list_add(dirs, PMIX_ALLOC_TIME, req->time, PMIX_STRING);
+    }
     /* whom it belongs to: whom the request asked for, else the requester */
     uid = (req->have_alloc_uid) ? req->alloc_uid : session->uid;
     gid = (req->have_alloc_gid) ? req->alloc_gid : session->gid;
@@ -443,6 +490,520 @@ static pmix_status_t instantiate(dsched_session_t *session, dsched_req_t *req)
     return rc;
 }
 
+/* Extending a session: what one extension adds, while the controller is
+ * directed to apply it */
+typedef struct {
+    pmix_object_t super;
+    dsched_event_t ev;
+    dsched_session_t *session;  // retained
+    dsched_req_t *req;          // retained, answered with the outcome
+    pmix_pointer_array_t blocks; // the blocks it adds, each retained
+    pmix_pointer_array_t nodes;  // the nodes they are on, each retained
+    pmix_pointer_array_t fresh;  // those of them new to the session, retained
+    pmix_data_array_t dirs;     // the directives, kept until PMIx is done
+    pmix_status_t status;
+} dsched_ext_caddy_t;
+
+static void init_array(pmix_pointer_array_t *a)
+{
+    PMIX_CONSTRUCT(a, pmix_pointer_array_t);
+    pmix_pointer_array_init(a, DSCHED_GLOBAL_ARRAY_BLOCK_SIZE, DSCHED_GLOBAL_ARRAY_MAX_SIZE,
+                            DSCHED_GLOBAL_ARRAY_BLOCK_SIZE);
+}
+static void release_array(pmix_pointer_array_t *a)
+{
+    pmix_object_t *obj;
+    int n;
+
+    for (n = 0; n < a->size; n++) {
+        obj = (pmix_object_t *) pmix_pointer_array_get_item(a, n);
+        if (NULL != obj) {
+            PMIX_RELEASE(obj);
+        }
+    }
+    PMIX_DESTRUCT(a);
+}
+static bool has_items(pmix_pointer_array_t *a)
+{
+    int n;
+
+    for (n = 0; n < a->size; n++) {
+        if (NULL != pmix_pointer_array_get_item(a, n)) {
+            return true;
+        }
+    }
+    return false;
+}
+static void xcon(dsched_ext_caddy_t *p)
+{
+    p->session = NULL;
+    p->req = NULL;
+    init_array(&p->blocks);
+    init_array(&p->nodes);
+    init_array(&p->fresh);
+    PMIX_DATA_ARRAY_CONSTRUCT(&p->dirs, 0, PMIX_INFO);
+    p->status = PMIX_ERROR;
+}
+static void xdes(dsched_ext_caddy_t *p)
+{
+    if (NULL != p->session) {
+        PMIX_RELEASE(p->session);
+    }
+    if (NULL != p->req) {
+        PMIX_RELEASE(p->req);
+    }
+    release_array(&p->blocks);
+    release_array(&p->nodes);
+    release_array(&p->fresh);
+    PMIX_DATA_ARRAY_DESTRUCT(&p->dirs);
+}
+static PMIX_CLASS_INSTANCE(dsched_ext_caddy_t, pmix_object_t, xcon, xdes);
+
+/* Take back what an extension added, which the controller did not apply */
+static void undo_extension(dsched_ext_caddy_t *cd)
+{
+    dsched_session_t *session = cd->session;
+    void *obj;
+    int n, m;
+
+    for (n = 0; n < cd->blocks.size; n++) {
+        obj = pmix_pointer_array_get_item(&cd->blocks, n);
+        if (NULL == obj) {
+            continue;
+        }
+        let_go((dsched_block_t *) obj, session);
+        for (m = 0; m < session->blocks.size; m++) {
+            if (obj == pmix_pointer_array_get_item(&session->blocks, m)) {
+                pmix_pointer_array_set_item(&session->blocks, m, NULL);
+                PMIX_RELEASE(obj);
+                break;
+            }
+        }
+    }
+    for (n = 0; n < cd->fresh.size; n++) {
+        obj = pmix_pointer_array_get_item(&cd->fresh, n);
+        if (NULL == obj) {
+            continue;
+        }
+        for (m = 0; m < session->nodes.size; m++) {
+            if (obj == pmix_pointer_array_get_item(&session->nodes, m)) {
+                pmix_pointer_array_set_item(&session->nodes, m, NULL);
+                PMIX_RELEASE(obj);
+                break;
+            }
+        }
+    }
+}
+
+/* Tell an extension's requester the outcome - and those repeating it */
+static void answer_extension(dsched_ext_caddy_t *cd, pmix_status_t status)
+{
+    dsched_req_item_t *item;
+
+    if (PMIX_SUCCESS == status) {
+        dsched_reply(cd->req, status,
+                     grant_info_of(cd->session, cd->req, &cd->nodes, &cd->blocks,
+                                   cd->req->user_refid));
+    } else {
+        dsched_reply(cd->req, status, NULL);
+    }
+    while (NULL != (item = (dsched_req_item_t *) pmix_list_remove_first(&cd->req->followers))) {
+        dsched_reply(item->req, status, NULL);
+        PMIX_RELEASE(item);
+    }
+}
+
+/* Back on dsched_globals.evbase: the controller has applied the extension,
+ * and the requester is told - or it has not, and the extension is undone */
+static void extended(int sd, short args, void *cbdata)
+{
+    dsched_ext_caddy_t *cd = (dsched_ext_caddy_t *) cbdata;
+    DSCHED_HIDE_UNUSED_PARAMS(sd, args);
+
+    PMIX_ACQUIRE_OBJECT(cd);
+    if (PMIX_SUCCESS == cd->status) {
+        start_limit(cd->session, cd->req);
+        pmix_output_verbose(1, dsched_globals.output,
+                            "%s session %u (%s) extended by %s",
+                            PMIX_NAME_PRINT(&dsched_globals.myid), cd->session->session_id,
+                            cd->session->alloc_refid,
+                            PMIX_NAME_PRINT(&dsched_globals.syscontroller));
+        answer_extension(cd, PMIX_SUCCESS);
+    } else {
+        pmix_output_verbose(1, dsched_globals.output,
+                            "%s session %u (%s) was not extended by %s: %s",
+                            PMIX_NAME_PRINT(&dsched_globals.myid), cd->session->session_id,
+                            cd->session->alloc_refid,
+                            PMIX_NAME_PRINT(&dsched_globals.syscontroller),
+                            PMIx_Error_string(cd->status));
+        undo_extension(cd);
+        answer_extension(cd, cd->status);
+        dsched_schedule_requests();
+    }
+    PMIX_RELEASE(cd);
+}
+
+/* On the PMIx progress thread: capture and shift */
+static void extend_cb(pmix_status_t status, pmix_info_t *info, size_t ninfo, void *cbdata,
+                      pmix_release_cbfunc_t release_fn, void *release_cbdata)
+{
+    dsched_ext_caddy_t *cd = (dsched_ext_caddy_t *) cbdata;
+    DSCHED_HIDE_UNUSED_PARAMS(info, ninfo);
+
+    cd->status = status;
+    if (NULL != release_fn) {
+        release_fn(release_cbdata);
+    }
+    DSCHED_THREADSHIFT(cd, dsched_globals.evbase, extended);
+}
+
+/* Direct the controller to extend a session: with the nodes the extension
+ * adds and what it holds on each, and with the time it asked for. Consumes
+ * cd if it succeeds; the caller keeps it otherwise */
+static pmix_status_t direct_extension(dsched_ext_caddy_t *cd)
+{
+    dsched_session_t *session = cd->session;
+    dsched_req_t *req = cd->req;
+    void *dirs, *res, *grant;
+    pmix_data_array_t darray;
+    pmix_info_t *info;
+    pmix_proc_t requestor;
+    bool yes = true;
+    size_t n;
+    pmix_status_t rc;
+
+    dirs = PMIx_Info_list_start();
+    PMIx_Info_list_add(dirs, PMIX_SESSION_EXTEND, &yes, PMIX_BOOL);
+    if (has_items(&cd->nodes)) {
+        grant = grant_info_of(session, NULL, &cd->nodes, &cd->blocks, NULL);
+        PMIX_DATA_ARRAY_CONSTRUCT(&darray, 0, PMIX_INFO);
+        rc = PMIx_Info_list_convert(grant, &darray);
+        PMIx_Info_list_release(grant);
+        if (PMIX_SUCCESS != rc) {
+            PMIx_Info_list_release(dirs);
+            return rc;
+        }
+        res = PMIx_Info_list_start();
+        info = (pmix_info_t *) darray.array;
+        for (n = 0; n < darray.size; n++) {
+            if (PMIX_CHECK_KEY(&info[n], PMIX_ALLOC_NODE_LIST) ||
+                PMIX_CHECK_KEY(&info[n], PMIX_ALLOC_NODE_RESOURCES)) {
+                PMIx_Info_list_xfer(res, &info[n]);
+            }
+        }
+        PMIX_DATA_ARRAY_DESTRUCT(&darray);
+        rc = PMIx_Info_list_convert(res, &darray);
+        PMIx_Info_list_release(res);
+        if (PMIX_SUCCESS != rc) {
+            PMIx_Info_list_release(dirs);
+            return rc;
+        }
+        PMIx_Info_list_add(dirs, PMIX_SESSION_RESOURCES, &darray, PMIX_DATA_ARRAY);
+        PMIX_DATA_ARRAY_DESTRUCT(&darray);
+    }
+    if (NULL != req->time) {
+        PMIx_Info_list_add(dirs, PMIX_ALLOC_TIME, req->time, PMIX_STRING);
+    }
+    PMIx_Info_list_add(dirs, PMIX_ALLOC_ID, session->alloc_refid, PMIX_STRING);
+    PMIx_Load_procid(&requestor, req->requestor.nspace, req->requestor.rank);
+    PMIx_Info_list_add(dirs, PMIX_REQUESTOR, &requestor, PMIX_PROC);
+
+    rc = PMIx_Info_list_convert(dirs, &cd->dirs);
+    PMIx_Info_list_release(dirs);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    return PMIx_Session_control(session->session_id, (pmix_info_t *) cd->dirs.array,
+                                cd->dirs.size, extend_cb, cd);
+}
+
+/* Apply an extension: on the controller if it runs the session, where it
+ * is answered once the controller has applied it, else here and now. A
+ * caddy describes it either way. Consumes cd */
+static void apply_extension(dsched_ext_caddy_t *cd)
+{
+    pmix_status_t rc;
+
+    if (dsched_globals.controller_connected && cd->session->on_rte) {
+        rc = direct_extension(cd);
+        if (PMIX_SUCCESS == rc) {
+            return;
+        }
+        pmix_output_verbose(1, dsched_globals.output,
+                            "%s could not direct %s to extend %s: %s",
+                            PMIX_NAME_PRINT(&dsched_globals.myid),
+                            PMIX_NAME_PRINT(&dsched_globals.syscontroller),
+                            cd->session->alloc_refid, PMIx_Error_string(rc));
+        undo_extension(cd);
+        answer_extension(cd, rc);
+        PMIX_RELEASE(cd);
+        dsched_schedule_requests();
+        return;
+    }
+    start_limit(cd->session, cd->req);
+    answer_extension(cd, PMIX_SUCCESS);
+    PMIX_RELEASE(cd);
+}
+
+/* Apply an EXTEND the round granted: the proposal's blocks join the
+ * session it names. If that session has ended, or is on its way out,
+ * there is nothing to extend */
+static bool grow(dsched_req_t *req, dsched_alloc_t *alloc)
+{
+    dsched_session_t *session = req->target;
+    dsched_ext_caddy_t *cd;
+    dsched_block_t *b;
+    dsched_node_t *node;
+    char **names = NULL, *list;
+    int n, m;
+    bool have;
+
+    if (0 > session->index || session->returning) {
+        dsched_reply(req, PMIX_ERR_NOT_FOUND, NULL);
+        answer_followers(req, PMIX_ERR_NOT_FOUND, NULL);
+        dequeue(req);
+        return true;
+    }
+
+    cd = PMIX_NEW(dsched_ext_caddy_t);
+    PMIX_RETAIN(session);
+    cd->session = session;
+    PMIX_RETAIN(req);
+    cd->req = req;
+    for (n = 0; n < alloc->allocation.size; n++) {
+        b = (dsched_block_t *) pmix_pointer_array_get_item(&alloc->allocation, n);
+        if (NULL == b) {
+            continue;
+        }
+        PMIX_RETAIN(b);
+        pmix_pointer_array_add(&session->blocks, b);
+        PMIX_RETAIN(b);
+        pmix_pointer_array_add(&cd->blocks, b);
+        node = b->node;
+        for (m = 0, have = false; !have && m < cd->nodes.size; m++) {
+            have = (node == pmix_pointer_array_get_item(&cd->nodes, m));
+        }
+        if (!have) {
+            PMIX_RETAIN(node);
+            pmix_pointer_array_add(&cd->nodes, node);
+            PMIx_Argv_append_nosize(&names, node->name);
+        }
+        for (m = 0, have = false; !have && m < session->nodes.size; m++) {
+            have = (node == pmix_pointer_array_get_item(&session->nodes, m));
+        }
+        if (!have) {
+            PMIX_RETAIN(node);
+            pmix_pointer_array_add(&session->nodes, node);
+            PMIX_RETAIN(node);
+            pmix_pointer_array_add(&cd->fresh, node);
+        }
+        hold(b, session);
+    }
+    list = PMIx_Argv_join(names, ',');
+    PMIx_Argv_free(names);
+    pmix_output_verbose(1, dsched_globals.output,
+                        "%s extended %s for %s: %s",
+                        PMIX_NAME_PRINT(&dsched_globals.myid), session->alloc_refid,
+                        PMIX_NAME_PRINT(&req->requestor), (NULL == list) ? "" : list);
+    free(list);
+
+    apply_extension(cd);
+    dequeue(req);
+    return true;
+}
+
+/* The session a request names: by PMIX_ALLOC_ID, else by PMIX_SESSION_ID */
+static dsched_session_t *named_session(const dsched_req_t *req)
+{
+    dsched_session_t *s;
+    int n;
+
+    for (n = 0; n < dsched_globals.sessions.size; n++) {
+        s = (dsched_session_t *) pmix_pointer_array_get_item(&dsched_globals.sessions, n);
+        if (NULL == s) {
+            continue;
+        }
+        if (NULL != req->alloc_refid) {
+            if (0 == strcmp(s->alloc_refid, req->alloc_refid)) {
+                return s;
+            }
+        } else if (UINT32_MAX != req->sessionID && s->session_id == req->sessionID) {
+            return s;
+        }
+    }
+    return NULL;
+}
+
+/* Is req's requester root, or the user the session was granted to? */
+static bool owns(const dsched_req_t *req, const dsched_session_t *session)
+{
+    return req->have_uid && (0 == req->uid || req->uid == session->uid);
+}
+
+void dsched_extend_request(dsched_req_t *req, bool notwaiting)
+{
+    dsched_session_t *session;
+    dsched_ext_caddy_t *cd;
+    dsched_req_t *first;
+    pmix_status_t rc = PMIX_SUCCESS;
+    bool resources;
+
+    /* the allocation it names - or, naming none, the requester's own: the
+     * session it runs in, which its controller says */
+    session = named_session(req);
+    if (NULL == req->alloc_refid && UINT32_MAX == req->sessionID) {
+        rc = PMIX_ERR_BAD_PARAM;
+    } else if (NULL == session || NULL != session->answering || session->returning) {
+        rc = PMIX_ERR_NOT_FOUND;
+    } else if (!owns(req, session)) {
+        rc = PMIX_ERR_NO_PERMISSIONS;
+    }
+    resources = (0 < req->num_nodes || 0 < req->num_cpus || NULL != req->nodes_wanted ||
+                 NULL != req->rbdef);
+    if (PMIX_SUCCESS == rc && !resources && 0 > req->timelimit) {
+        // an extension that extends nothing
+        rc = PMIX_ERR_BAD_PARAM;
+    }
+    if (PMIX_SUCCESS != rc) {
+        pmix_output_verbose(1, dsched_globals.output,
+                            "%s refused a request from %s to extend %s: %s",
+                            PMIX_NAME_PRINT(&dsched_globals.myid),
+                            PMIX_NAME_PRINT(&req->requestor),
+                            (NULL != req->alloc_refid) ? req->alloc_refid : "its session",
+                            PMIx_Error_string(rc));
+        dsched_reply(req, rc, NULL);
+        PMIX_RELEASE(req);
+        return;
+    }
+    PMIX_RETAIN(session);
+    req->target = session;
+
+    if (notwaiting) {
+        void *ack = PMIx_Info_list_start();
+
+        PMIx_Info_list_add(ack, PMIX_ALLOC_ID, session->alloc_refid, PMIX_STRING);
+        if (NULL != req->user_refid) {
+            PMIx_Info_list_add(ack, PMIX_ALLOC_REQ_ID, req->user_refid, PMIX_STRING);
+        }
+        dsched_reply(req, PMIX_SUCCESS, ack);
+    }
+
+    if (!resources) {
+        /* more time alone: nothing to schedule. Nothing sets a limit on how
+         * much a session may have yet, so it is granted as asked */
+        cd = PMIX_NEW(dsched_ext_caddy_t);
+        PMIX_RETAIN(session);
+        cd->session = session;
+        cd->req = req;  // the caddy takes the reference we were created with
+        apply_extension(cd);
+        return;
+    }
+
+    /* A running session's growth comes before a new allocation: it waits
+     * behind any earlier extension, and ahead of every NEW */
+    PMIX_LIST_FOREACH(first, &dsched_globals.pending, dsched_req_t) {
+        if (PMIX_ALLOC_EXTEND != first->directive) {
+            break;
+        }
+    }
+    if (&first->super == pmix_list_get_end(&dsched_globals.pending)) {
+        pmix_list_append(&dsched_globals.pending, &req->super);
+    } else {
+        pmix_list_insert_pos(&dsched_globals.pending, &first->super, &req->super);
+    }
+    req->pending = true;
+    dsched_schedule_requests();
+}
+
+/* Does a cancel name this pending request? By PMIX_ALLOC_ID: a NEW that
+ * was told the id it will be granted under, or an EXTEND of the session
+ * with that id. By PMIX_ALLOC_REQ_ID: a request of the same user's made
+ * under it */
+static bool cancel_names(const dsched_req_t *cancel, const dsched_req_t *p)
+{
+    if (PMIX_ALLOC_NEW != p->directive && PMIX_ALLOC_EXTEND != p->directive) {
+        return false;
+    }
+    if (NULL != cancel->alloc_refid) {
+        return (NULL != p->grant_id && 0 == strcmp(p->grant_id, cancel->alloc_refid)) ||
+               (NULL != p->target && 0 == strcmp(p->target->alloc_refid, cancel->alloc_refid));
+    }
+    return NULL != p->user_refid && p->have_uid && p->uid == cancel->uid &&
+           0 == strcmp(p->user_refid, cancel->user_refid);
+}
+
+pmix_status_t dsched_cancel_request(dsched_req_t *req, void **ilist)
+{
+    dsched_req_t *p, *next;
+    dsched_session_t *s, *granted = NULL;
+    int n, nmatch = 0;
+
+    if (NULL == req->alloc_refid && NULL == req->user_refid) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    if (!req->have_uid) {
+        return PMIX_ERR_NO_PERMISSIONS;
+    }
+    PMIX_LIST_FOREACH(p, &dsched_globals.pending, dsched_req_t) {
+        if (!cancel_names(req, p)) {
+            continue;
+        }
+        // a request is its user's to cancel, or root's
+        if (0 != req->uid && (!p->have_uid || p->uid != req->uid)) {
+            return PMIX_ERR_NO_PERMISSIONS;
+        }
+        ++nmatch;
+    }
+    /* a req_id names one request: one the user made several under names
+     * none of them - an allocation id cancels everything waiting under it */
+    if (NULL == req->alloc_refid && 1 < nmatch) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    if (0 < nmatch) {
+        PMIX_LIST_FOREACH_SAFE(p, next, &dsched_globals.pending, dsched_req_t) {
+            if (!cancel_names(req, p)) {
+                continue;
+            }
+            pmix_output_verbose(1, dsched_globals.output,
+                                "%s cancelled a request from %s, at the request of %s",
+                                PMIX_NAME_PRINT(&dsched_globals.myid),
+                                PMIX_NAME_PRINT(&p->requestor),
+                                PMIX_NAME_PRINT(&req->requestor));
+            dsched_reply(p, PMIX_ERR_JOB_CANCELED, NULL);
+            answer_followers(p, PMIX_ERR_JOB_CANCELED, NULL);
+            dequeue(p);
+        }
+        return PMIX_SUCCESS;
+    }
+
+    /* nothing waiting: granted already, perhaps - which is released, not
+     * cancelled, and the answer says by what id */
+    for (n = 0; n < dsched_globals.sessions.size; n++) {
+        s = (dsched_session_t *) pmix_pointer_array_get_item(&dsched_globals.sessions, n);
+        if (NULL == s) {
+            continue;
+        }
+        if (NULL != req->alloc_refid) {
+            if (0 != strcmp(s->alloc_refid, req->alloc_refid)) {
+                continue;
+            }
+        } else if (NULL == s->user_refid || s->uid != req->uid ||
+                   0 != strcmp(s->user_refid, req->user_refid)) {
+            continue;
+        }
+        if (NULL != granted) {
+            return PMIX_ERR_BAD_PARAM;
+        }
+        granted = s;
+    }
+    if (NULL == granted || !owns(req, granted)) {
+        return PMIX_ERR_NOT_FOUND;
+    }
+    *ilist = PMIx_Info_list_start();
+    PMIx_Info_list_add(*ilist, PMIX_ALLOC_ID, granted->alloc_refid, PMIX_STRING);
+    return PMIX_ERR_EXISTS;
+}
+
 /* Apply a grant: the request gets the proposal's blocks. Returns false,
  * changing nothing, if one of them is no longer free - which a round
  * run on the state it applies to cannot propose. */
@@ -465,6 +1026,9 @@ static bool grant(dsched_req_t *req, dsched_alloc_t *alloc)
                                 PMIX_NAME_PRINT(&req->requestor), b->node->name);
             return false;
         }
+    }
+    if (PMIX_ALLOC_EXTEND == req->directive) {
+        return grow(req, alloc);
     }
 
     session = PMIX_NEW(dsched_session_t);
@@ -532,6 +1096,7 @@ static bool grant(dsched_req_t *req, dsched_alloc_t *alloc)
             PMIX_RELEASE(req);
         }
     } else {
+        start_limit(session, req);
         dsched_reply(req, PMIX_SUCCESS, dsched_grant_info(session, req));
         answer_followers(req, PMIX_SUCCESS, session);
     }
@@ -831,86 +1396,43 @@ static pmix_status_t return_session(dsched_session_t *session, dsched_req_t *req
     return PMIX_OPERATION_IN_PROGRESS;
 }
 
-/* Release an allocation, or some of its nodes: the request names it by
- * PMIX_ALLOC_ID or PMIX_SESSION_ID, and names the nodes to release with
- * PMIX_ALLOC_NODE_LIST, else all of them. Only root and the user who
- * was granted the allocation may release it. A session the controller
- * runs is freed only when the controller gives it back, and then whole;
- * PMIX_OPERATION_IN_PROGRESS means the request will be answered later. */
-pmix_status_t dsched_release_allocation(dsched_req_t *req)
+/* May some of a session's nodes be released by req? Only through the
+ * controller, if the controller runs the session: nothing can direct it to
+ * release part of a session, so a release made any other way is not one it
+ * would hear of */
+static pmix_status_t partial_release_permitted(dsched_session_t *session, dsched_req_t *req)
 {
-    dsched_session_t *session = NULL, *s;
+#if defined(PMIX_SESSION_RETURNED)
+    if (session->on_rte && !PMIx_Check_procid(&req->client, &dsched_globals.syscontroller)) {
+        return PMIX_ERR_NOT_SUPPORTED;
+    }
+#else
+    DSCHED_HIDE_UNUSED_PARAMS(session, req);
+#endif
+    return PMIX_SUCCESS;
+}
+
+/* Release the named nodes of a session, which the caller has checked are
+ * its nodes and may be released. A session the controller runs gives them
+ * back when the controller reports them returned (PMIX_SESSION_RETURNED),
+ * after it has acted on our answer; any other is freed now */
+static void release_nodes(dsched_session_t *session, char **names)
+{
     int n, m, nleft;
 
-    for (n = 0; NULL == session && n < dsched_globals.sessions.size; n++) {
-        s = (dsched_session_t *) pmix_pointer_array_get_item(&dsched_globals.sessions, n);
-        if (NULL == s) {
-            continue;
-        }
-        if (NULL != req->alloc_refid) {
-            if (0 == strcmp(s->alloc_refid, req->alloc_refid)) {
-                session = s;
-            }
-        } else if (UINT32_MAX != req->sessionID && s->session_id == req->sessionID) {
-            session = s;
-        }
-    }
-    if (NULL == session) {
-        return (NULL == req->alloc_refid && UINT32_MAX == req->sessionID) ? PMIX_ERR_BAD_PARAM
-                                                                        : PMIX_ERR_NOT_FOUND;
-    }
-    if (!req->have_uid || (0 != req->uid && req->uid != session->uid)) {
-        return PMIX_ERR_NO_PERMISSIONS;
-    }
-    if (NULL != session->answering) {
-        // not instantiated yet - there is nothing to release
-        return PMIX_ERR_NOT_FOUND;
-    }
-    if (session->returning) {
-        // released already, and on its way back
-        return PMIX_SUCCESS;
-    }
-    if (session->on_rte && NULL == req->nodes_wanted) {
-        return return_session(session, req);
-    }
-
-    /* every node named must be in the allocation - check them all before
-     * releasing any */
-    for (m = 0; NULL != req->nodes_wanted && NULL != req->nodes_wanted[m]; m++) {
-        if (0 > find_node(session, req->nodes_wanted[m])) {
-            return PMIX_ERR_BAD_PARAM;
-        }
-    }
-
 #if defined(PMIX_SESSION_RETURNED)
-    /* Some of the nodes of a session the controller runs. They are free
-     * once the controller reports them returned (PMIX_SESSION_RETURNED),
-     * after it has acted on our answer. Nothing can yet direct it to
-     * release part of a session, so a release made any other way is not
-     * one it would hear of. */
     if (session->on_rte) {
-        if (!PMIx_Check_procid(&req->client, &dsched_globals.syscontroller)) {
-            return PMIX_ERR_NOT_SUPPORTED;
-        }
         pmix_output_verbose(1, dsched_globals.output,
                             "%s released %d of the nodes of %s - held until %s gives them back",
-                            PMIX_NAME_PRINT(&dsched_globals.myid),
-                            (int) PMIx_Argv_count(req->nodes_wanted), session->alloc_refid,
-                            PMIX_NAME_PRINT(&dsched_globals.syscontroller));
-        return PMIX_SUCCESS;
+                            PMIX_NAME_PRINT(&dsched_globals.myid), (int) PMIx_Argv_count(names),
+                            session->alloc_refid, PMIX_NAME_PRINT(&dsched_globals.syscontroller));
+        return;
     }
 #endif
-
-    if (NULL == req->nodes_wanted) {
-        for (n = 0; n < session->nodes.size; n++) {
+    for (m = 0; NULL != names[m]; m++) {
+        n = find_node(session, names[m]);
+        if (0 <= n) {
             drop_node(session, n);
-        }
-    } else {
-        for (m = 0; NULL != req->nodes_wanted[m]; m++) {
-            n = find_node(session, req->nodes_wanted[m]);
-            if (0 <= n) {
-                drop_node(session, n);
-            }
         }
     }
     nleft = 0;
@@ -926,7 +1448,139 @@ pmix_status_t dsched_release_allocation(dsched_req_t *req)
     if (0 == nleft) {
         dsched_end_session(session);
     }
-    return PMIX_SUCCESS;
+}
+
+/* A release that names nodes and no allocation: each node is released from
+ * the session holding it. Every node must be in one of our sessions, and
+ * each of those must be the requester's to release - or nothing is */
+static pmix_status_t release_by_name(dsched_req_t *req)
+{
+    pmix_pointer_array_t held;  // the sessions named, in step with...
+    char ***names = NULL;       // ...the names of theirs to release
+    dsched_session_t *s;
+    pmix_status_t rc = PMIX_SUCCESS;
+    int m, n, k, nheld = 0, cap;
+    bool found;
+
+    cap = dsched_globals.sessions.size;
+    PMIX_CONSTRUCT(&held, pmix_pointer_array_t);
+    pmix_pointer_array_init(&held, DSCHED_GLOBAL_ARRAY_BLOCK_SIZE, DSCHED_GLOBAL_ARRAY_MAX_SIZE,
+                            DSCHED_GLOBAL_ARRAY_BLOCK_SIZE);
+    if (0 < cap) {
+        names = (char ***) calloc((size_t) cap, sizeof(char **));
+        if (NULL == names) {
+            PMIX_DESTRUCT(&held);
+            return PMIX_ERR_NOMEM;
+        }
+    }
+
+    for (m = 0; PMIX_SUCCESS == rc && NULL != req->nodes_wanted[m]; m++) {
+        found = false;
+        for (n = 0; n < cap; n++) {
+            s = (dsched_session_t *) pmix_pointer_array_get_item(&dsched_globals.sessions, n);
+            if (NULL == s || 0 > find_node(s, req->nodes_wanted[m])) {
+                continue;
+            }
+            found = true;
+            for (k = 0; k < nheld && s != pmix_pointer_array_get_item(&held, k); k++) {
+            }
+            if (k == nheld) {
+                pmix_pointer_array_set_item(&held, k, s);
+                ++nheld;
+            }
+            PMIx_Argv_append_nosize(&names[k], req->nodes_wanted[m]);
+        }
+        if (!found) {
+            // not a node any allocation of ours holds
+            rc = PMIX_ERR_BAD_PARAM;
+        }
+    }
+    for (k = 0; PMIX_SUCCESS == rc && k < nheld; k++) {
+        s = (dsched_session_t *) pmix_pointer_array_get_item(&held, k);
+        if (!owns(req, s)) {
+            rc = PMIX_ERR_NO_PERMISSIONS;
+        } else if (NULL != s->answering) {
+            // not instantiated yet - there is nothing to release
+            rc = PMIX_ERR_NOT_FOUND;
+        } else if (!s->returning) {
+            rc = partial_release_permitted(s, req);
+        }
+    }
+    for (k = 0; PMIX_SUCCESS == rc && k < nheld; k++) {
+        s = (dsched_session_t *) pmix_pointer_array_get_item(&held, k);
+        if (!s->returning) {
+            // one on its way back already is coming back whole
+            release_nodes(s, names[k]);
+        }
+    }
+    for (k = 0; k < nheld; k++) {
+        PMIx_Argv_free(names[k]);
+    }
+    free(names);
+    PMIX_DESTRUCT(&held);
+    return rc;
+}
+
+/* Release an allocation, or some of its nodes: the request names it by
+ * PMIX_ALLOC_ID or PMIX_SESSION_ID, and names the nodes to release with
+ * PMIX_ALLOC_NODE_LIST, else all of them - or names only the nodes, which
+ * are released from whichever allocations hold them. Only root and the
+ * user who was granted an allocation may release it. A session the
+ * controller runs is freed only when the controller gives it back;
+ * PMIX_OPERATION_IN_PROGRESS means the request will be answered later. */
+pmix_status_t dsched_release_allocation(dsched_req_t *req)
+{
+    dsched_session_t *session;
+    pmix_status_t rc;
+    int m;
+
+    if (NULL == req->alloc_refid && UINT32_MAX == req->sessionID) {
+        if (NULL == req->nodes_wanted) {
+            return PMIX_ERR_BAD_PARAM;
+        }
+        return release_by_name(req);
+    }
+    session = named_session(req);
+    if (NULL == session) {
+        return PMIX_ERR_NOT_FOUND;
+    }
+    if (!owns(req, session)) {
+        return PMIX_ERR_NO_PERMISSIONS;
+    }
+    if (NULL != session->answering) {
+        // not instantiated yet - there is nothing to release
+        return PMIX_ERR_NOT_FOUND;
+    }
+    if (session->returning) {
+        // released already, and on its way back
+        return PMIX_SUCCESS;
+    }
+    if (session->on_rte && NULL == req->nodes_wanted) {
+        return return_session(session, req);
+    }
+    if (NULL == req->nodes_wanted) {
+        // all of a session nobody runs for us
+        for (m = 0; m < session->nodes.size; m++) {
+            drop_node(session, m);
+        }
+        pmix_output_verbose(1, dsched_globals.output, "%s released %s",
+                            PMIX_NAME_PRINT(&dsched_globals.myid), session->alloc_refid);
+        dsched_end_session(session);
+        return PMIX_SUCCESS;
+    }
+
+    /* every node named must be in the allocation - check them all before
+     * releasing any */
+    for (m = 0; NULL != req->nodes_wanted[m]; m++) {
+        if (0 > find_node(session, req->nodes_wanted[m])) {
+            return PMIX_ERR_BAD_PARAM;
+        }
+    }
+    rc = partial_release_permitted(session, req);
+    if (PMIX_SUCCESS == rc) {
+        release_nodes(session, req->nodes_wanted);
+    }
+    return rc;
 }
 
 /* A requester has gone. Its requests that are still waiting for an
