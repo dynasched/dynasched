@@ -41,14 +41,16 @@ headers = \
         dsched_error.h \
         dsched_cmd_line.h \
         dsched_daemon_init.h \
-        dsched_session_dir.h
+        dsched_session_dir.h \
+        dsched_time.h
 
 sources = \
         dsched_attr.c \
         dsched_error.c \
         dsched_show_help_content.c \
         dsched_daemon_init.c \
-        dsched_session_dir.c
+        dsched_session_dir.c \
+        dsched_time.c
 
 # In a git clone, regenerate the show_help content on every make so that
 # an edit to any help-*.txt file is picked up without having to remove
