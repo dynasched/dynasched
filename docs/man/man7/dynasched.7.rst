@@ -377,31 +377,20 @@ HOW A REQUEST IS SCHEDULED
 
 Allocation requests wait in a queue, oldest first, and are decided in
 *scheduling rounds*. A round runs whenever a request arrives or nodes
-are released, and passes through three layers of plugins, each an MCA
-framework:
-
-#. a **meta-scheduler** (framework ``dmeta``) hands the round to the
-   schedulers;
-
-#. each **scheduler** (framework ``dsched``) proposes something from a
-   snapshot of the pool and of the queue: to grant a waiting request
-   some of the free nodes, to refuse it, or nothing - using **metrics**
-   (framework ``dmetric``) to judge between the allocations it could
-   make;
-
-#. the meta-scheduler chooses one of the proposals, and ``dsched``
-   applies it: the request is answered, and leaves the queue.
+are released. The **scheduler** (framework ``dsched``) proposes
+something from a snapshot of the pool and of the queue: to grant a
+waiting request some of the free nodes, to refuse it, or nothing - using
+**metrics** (framework ``dmetric``) to judge between the allocations it
+could make. ``dsched`` then applies the proposal: the request is
+answered, and leaves the queue.
 
 A round that decided a request is followed by another, since the next
 one may now be decided too. Only one round runs at a time, so a
-proposal is always applied to the state it was made from. Several
-schedulers can be active at once, each proposing for every round, so
-that their results can be compared while one of them decides.
+proposal is always applied to the state it was made from. One scheduler
+decides: an installation may hold many, and the highest-priority one
+that offers itself is used. The ``dsched`` MCA parameter names it.
 
 DynaSched includes these frameworks and plugins:
-
-``dmeta``: meta-schedulers
-   ``pri``: chooses the proposal of the highest-priority scheduler.
 
 ``dsched``: schedulers
    ``fifo``: first in, first out. Only the oldest waiting request is
@@ -424,8 +413,8 @@ DynaSched includes these frameworks and plugins:
 
 :ref:`dsched-info(1) <man1-dsched-info>` lists the plugins an
 installation has. Plugins are selected by priority, and the
-framework's own MCA parameter, named for it (``dsched``, ``dmeta``, and
-so on), restricts which may be used; see :ref:`label-mca`.
+framework's own MCA parameter, named for it (``dsched``, ``dmetric``,
+and so on), restricts which may be used; see :ref:`label-mca`.
 
 
 CONFIGURATION

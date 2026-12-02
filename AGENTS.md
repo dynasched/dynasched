@@ -31,11 +31,11 @@ Repository: https://github.com/dynasched/dynasched
 ## Terminology
 
 - **MCA**: Modular Component Architecture — the plugin system inherited from the PMIx/PRRTE ecosystem
-- **framework**: An MCA abstraction layer defining a functional area's interface (e.g., `dsched`, `dmetric`, `dmeta`)
+- **framework**: An MCA abstraction layer defining a functional area's interface (e.g., `dsched`, `dmetric`, `dlog`)
 - **component**: A plugin implementing a framework interface
 - **module**: The active component instance after MCA selection
 - **session**: A resource allocation session tracking nodes assigned to a user request (`dsched_session_t`)
-- **meta**: A scheduling meta-request object (`dsched_meta_t`) carrying a request through the scheduling pipeline
+- **round**: One scheduling round (`dsched_meta_t`, a name left from the meta-scheduler it once passed through): a snapshot of the pool and the pending requests, handed to the selected scheduler, and the proposal it returns
 - **caddy**: A heap-allocated callback object used to carry context across thread-shift boundaries (`dsched_shift_caddy_t`)
 - **evbase**: An event base (`dsched_event_base_t`) wrapping a libevent `event_base` used for async dispatch
 - **PMIX_NEW / PMIX_RELEASE**: PMIx object lifecycle macros (reference-counted allocation and release)
@@ -74,7 +74,6 @@ Central data structures (`dsched_session_t`, `dsched_node_t`, `dsched_meta_t`, `
 |-----------|----------|----------------|
 | `dsched` | `src/mca/dsched/` | Core scheduling algorithm (compute an allocation from a request) |
 | `dmetric` | `src/mca/dmetric/` | Resource metric collection (e.g., energy) |
-| `dmeta` | `src/mca/dmeta/` | Meta-scheduling — prioritize and order pending requests |
 | `dlog` | `src/mca/dlog/` | Logging subsystem |
 | `dinstalldirs` | `src/mca/dinstalldirs/` | Installation directory queries |
 
@@ -84,7 +83,6 @@ Central data structures (`dsched_session_t`, `dsched_node_t`, `dsched_meta_t`, `
 |-----------|-----------|----------|-------|
 | `dsched` | `fifo` | `src/mca/dsched/fifo/` | First-in, first-out scheduler |
 | `dmetric` | `energy` | `src/mca/dmetric/energy/` | Energy-aware metric collection |
-| `dmeta` | `pri` | `src/mca/dmeta/pri/` | Priority-based meta-scheduler |
 
 DynaSched has no dynamic-loader framework of its own: PMIx's MCA base opens component DSOs through PMIx's `pdl` framework, for DynaSched's frameworks as for its own. `--enable-dlopen` / `--disable-dlopen` still decides whether DynaSched's components are built as DSOs at all.
 
@@ -254,7 +252,7 @@ Required caddy fields:
 | Field | Type | Purpose |
 |-------|------|---------|
 | `ev` | `dsched_event_t` | Libevent handle — must be named `ev` |
-| `mt` | `dsched_meta_t *` | The meta-request being scheduled |
+| `mt` | `dsched_meta_t *` | The round being scheduled |
 | `alloc` | `dsched_alloc_t *` | Allocation result being built |
 | `evcbfunc` | `dsched_event_cbfunc_fn_t` | Callback when scheduling completes |
 
@@ -438,7 +436,7 @@ make install                     # from your build tree
 <prefix>/bin/dsterm              # shut down; dsched exits 0
 ```
 
-Running with `--dmca dsched_base_verbose 5` (and the matching `dlog`, `dmeta` and `dmetric` verbosity params) shows each framework selecting its component, which confirms the components loaded.
+Running with `--dmca dsched_base_verbose 5` (and the matching `dlog` and `dmetric` verbosity params) shows each framework selecting its component, which confirms the components loaded.
 
 ### Reporting Bugs
 

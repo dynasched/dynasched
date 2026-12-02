@@ -39,8 +39,7 @@
 
 static int init(void);
 static int finalize(void);
-static pmix_status_t fifo_schedule(dsched_shift_caddy_t *scd,
-                                   int order);
+static pmix_status_t fifo_schedule(dsched_shift_caddy_t *cd);
 
 /******************
  * dvm module
@@ -314,7 +313,7 @@ static pmix_status_t choose(dsched_req_t *req, dsched_meta_t *mt, bool onlyfree,
 
 /* the proposal for the round: grant the oldest request, refuse it, or
  * nothing at all - it must wait */
-static dsched_alloc_t *propose(dsched_meta_t *mt, int order)
+static dsched_alloc_t *propose(dsched_meta_t *mt)
 {
     dsched_req_t *req;
     dsched_alloc_t *alloc;
@@ -346,7 +345,6 @@ static dsched_alloc_t *propose(dsched_meta_t *mt, int order)
 
     alloc = PMIX_NEW(dsched_alloc_t);
     alloc->scheduler = strdup("fifo");
-    alloc->pri = order;
     PMIX_RETAIN(req);
     alloc->req = req;
     alloc->status = rc;
@@ -365,24 +363,15 @@ static void sched(int sd, short args, void *cbdata)
 
     PMIX_ACQUIRE_OBJECT(cd);
 
-    cd->alloc = propose(cd->mt, cd->order);
+    cd->alloc = propose(cd->mt);
 
     // return result to the base frame
     DSCHED_THREADSHIFT(cd, dsched_globals.evbase, dsched_sched_base_cbfunc);
 }
 
-static pmix_status_t fifo_schedule(dsched_shift_caddy_t *scd, int order)
+static pmix_status_t fifo_schedule(dsched_shift_caddy_t *cd)
 {
-    dsched_shift_caddy_t *cd;
-
-    // do not block the meta-level processing as other
-    // components may be attempting to operate in parallel
-    cd = PMIX_NEW(dsched_shift_caddy_t);
-    cd->order = order;
-    cd->mt = scd->mt;
-    // our caddy holds a reference on the tracker, released with it
-    PMIX_RETAIN(scd->trk);
-    cd->trk = scd->trk;
+    // decide on our own thread, which reads only the round's snapshot
     DSCHED_THREADSHIFT(cd, evbase, sched);
     return PMIX_OPERATION_IN_PROGRESS;
 }

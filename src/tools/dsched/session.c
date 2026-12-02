@@ -14,7 +14,6 @@
 #include "src/mca/preg/preg.h"
 
 #include "src/event/event-internal.h"
-#include "src/mca/dmeta/base/base.h"
 #include "src/runtime/dsched_blocks.h"
 #include "src/tools/dsched/dsched.h"
 

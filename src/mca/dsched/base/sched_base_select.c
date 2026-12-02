@@ -29,15 +29,18 @@
 
 #include "src/mca/dsched/base/base.h"
 
+/* Select the one scheduler a DynaSched runs: the highest-priority
+ * component that offers a module. Several may be built and installed - the
+ * platform holds many algorithms - but only one decides; dsched_sched can
+ * name it. */
 pmix_status_t dsched_dsched_base_select(void)
 {
     pmix_mca_base_component_list_item_t *cli = NULL;
-    pmix_mca_base_component_t *component = NULL;
+    pmix_mca_base_component_t *component = NULL, *best_component = NULL;
     pmix_mca_base_module_t *module = NULL;
-    dsched_dsched_module_t *nmodule;
-    dsched_sched_base_active_module_t *newmodule, *mod;
-    int rc, priority;
-    bool inserted;
+    dsched_dsched_module_t *best = NULL;
+    dsched_sched_base_active_module_t *active;
+    int rc, priority, best_pri = -1;
 
     if (dsched_sched_globals.selected) {
         /* ensure we don't do this twice */
@@ -77,33 +80,31 @@ pmix_status_t dsched_dsched_base_select(void)
                 component->pmix_mca_component_name);
             continue;
         }
-
-        /* If we got a module, keep it */
-        nmodule = (dsched_dsched_module_t *) module;
-        /* let it initialize */
-        if (NULL != nmodule->init && PMIX_SUCCESS != nmodule->init()) {
-            continue;
-        }
-        /* add to the list of selected modules */
-        newmodule = PMIX_NEW(dsched_sched_base_active_module_t);
-        newmodule->pri = priority;
-        newmodule->module = nmodule;
-        newmodule->component = (dsched_dsched_base_component_t *) cli->cli_component;
-
-        /* maintain priority order */
-        inserted = false;
-        PMIX_LIST_FOREACH (mod, &dsched_sched_globals.actives, dsched_sched_base_active_module_t) {
-            if (priority > mod->pri) {
-                pmix_list_insert_pos(&dsched_sched_globals.actives, (pmix_list_item_t *) mod, &newmodule->super);
-                inserted = true;
-                break;
-            }
-        }
-        if (!inserted) {
-            /* must be lowest priority - add to end */
-            pmix_list_append(&dsched_sched_globals.actives, &newmodule->super);
+        if (priority > best_pri) {
+            best_pri = priority;
+            best = (dsched_dsched_module_t *) module;
+            best_component = component;
         }
     }
+
+    if (NULL == best) {
+        pmix_output(0, "dsched: no scheduler component is available");
+        return PMIX_ERR_NOT_FOUND;
+    }
+    /* only the one that decides is started */
+    if (NULL != best->init && PMIX_SUCCESS != best->init()) {
+        pmix_output(0, "dsched: scheduler component %s failed to start",
+                    best_component->pmix_mca_component_name);
+        return PMIX_ERROR;
+    }
+    active = PMIX_NEW(dsched_sched_base_active_module_t);
+    active->pri = best_pri;
+    active->module = best;
+    active->component = (dsched_dsched_base_component_t *) best_component;
+    dsched_sched_globals.active = active;
+    pmix_output_verbose(5, dsched_dsched_base_framework.framework_output,
+                        "dsched:sched:select: selected %s",
+                        best_component->pmix_mca_component_name);
 
     return PMIX_SUCCESS;
 }

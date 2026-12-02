@@ -41,9 +41,8 @@ Some of the more common frameworks that users may want or need to
 customize include the following:
 
 * ``dsched``: DynaSched Scheduling Layer; users may want to select
-  which schedulers are selected to be active
-* ``dmeta``: Meta-schedulers, which order pending requests and choose
-  among the allocations the schedulers propose
+  which scheduler decides - one does, the highest-priority that is
+  available, unless this parameter names another
 * ``dmetric``: Metrics to be used by scheduler components during
   their computation, and for "scoring" the resulting proposed
   allocations

@@ -336,7 +336,6 @@ PMIX_CLASS_INSTANCE(dsched_session_t, pmix_object_t, sesscon, sessdes);
 static void scon(dsched_shift_caddy_t *p)
 {
     p->status = PMIX_ERROR;
-    p->order = 0;
     p->info = NULL;
     p->ninfo = 0;
     p->cbdata = NULL;
@@ -354,29 +353,15 @@ static void scon(dsched_shift_caddy_t *p)
     p->req = NULL;
     p->mt = NULL;
     p->alloc = NULL;
-    p->trk = NULL;
-    PMIX_CONSTRUCT(&p->allocations, pmix_pointer_array_t);
-    pmix_pointer_array_init(&p->allocations,
-                            DSCHED_GLOBAL_ARRAY_BLOCK_SIZE,
-                            DSCHED_GLOBAL_ARRAY_MAX_SIZE,
-                            DSCHED_GLOBAL_ARRAY_BLOCK_SIZE);
     p->evcbfunc = NULL;
     p->infocbfunc = NULL;
     p->toolcbfunc = NULL;
 }
 static void sdes(dsched_shift_caddy_t *p)
 {
-    int n;
-    void *ptr;
-
-    for (n=0; n < p->allocations.size; n++) {
-        ptr = pmix_pointer_array_get_item(&p->allocations, n);
-        if (NULL != ptr) {
-            PMIX_RELEASE(ptr);
-        }
-    }
-    if (NULL != p->trk) {
-        PMIX_RELEASE(p->trk);
+    // a proposal nobody took over
+    if (NULL != p->alloc) {
+        PMIX_RELEASE(p->alloc);
     }
     if (NULL != p->hostname) {
         free(p->hostname);
@@ -513,7 +498,6 @@ PMIX_CLASS_INSTANCE(dsched_req_item_t,
 static void alloc_con(dsched_alloc_t *p)
 {
     p->scheduler = NULL;
-    p->pri = 0;
     p->req = NULL;
     p->status = PMIX_SUCCESS;
     PMIX_CONSTRUCT(&p->allocation, pmix_pointer_array_t);
@@ -545,11 +529,9 @@ PMIX_CLASS_INSTANCE(dsched_alloc_t,
                     pmix_list_item_t,
                     alloc_con, alloc_des);
 
-static void dmetacon(dsched_meta_t *p)
+static void roundcon(dsched_meta_t *p)
 {
     p->cbfunc = NULL;
-    p->nactive = 0;
-    p->nresponded = 0;
     p->pool = NULL;
     p->npool = 0;
     p->blocks = NULL;
@@ -558,7 +540,7 @@ static void dmetacon(dsched_meta_t *p)
     p->npending = 0;
     p->alloc = NULL;
 }
-static void dmetades(dsched_meta_t *p)
+static void rounddes(dsched_meta_t *p)
 {
     int n;
 
@@ -580,14 +562,4 @@ static void dmetades(dsched_meta_t *p)
 }
 PMIX_CLASS_INSTANCE(dsched_meta_t,
                     pmix_object_t,
-                    dmetacon, dmetades);
-
-static void tcon(dsched_op_tracker_t *p)
-{
-    p->nactive = 0;
-    p->nresponded = 0;
-    p->cbdata = NULL;
-}
-PMIX_CLASS_INSTANCE(dsched_op_tracker_t,
-                    pmix_object_t,
-                    tcon, NULL);
+                    roundcon, rounddes);

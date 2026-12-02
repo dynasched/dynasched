@@ -20,7 +20,6 @@
 
 #include "src/include/dsched_constants.h"
 #include "src/include/dsched_globals.h"
-#include "src/mca/dmeta/base/base.h"
 #include "src/mca/dmetric/base/base.h"
 #include "src/mca/dsched/base/base.h"
 
@@ -475,18 +474,6 @@ int main(int argc, char *argv[])
     PMIX_CONSTRUCT(&dsched_globals.tools, pmix_list_t);
 
     // setup the frameworks
-    ret = pmix_mca_base_framework_open(&dsched_dmeta_base_framework,
-                                       PMIX_MCA_BASE_OPEN_DEFAULT);
-    if (PMIX_SUCCESS != ret) {
-        PMIX_ERROR_LOG(ret);
-        error = "open dmeta framework";
-        goto DONE;
-    }
-    ret = dsched_dmeta_base_select();
-    if (PMIX_SUCCESS != ret) {
-        error = "dmeta_base_select";
-        goto DONE;
-    }
     ret = pmix_mca_base_framework_open(&dsched_dsched_base_framework,
                                        PMIX_MCA_BASE_OPEN_DEFAULT);
     if (PMIX_SUCCESS != ret) {
