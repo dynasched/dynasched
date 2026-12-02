@@ -1,0 +1,290 @@
+.. _label-working-with-the-runtime:
+
+How dsched and the runtime work together
+========================================
+
+This chapter describes what passes between ``dsched`` and the runtime
+it schedules for, from the moment they are paired: how ``dsched``
+learns what there is to allocate, how resource blocks are defined, how
+a request reaches ``dsched``, how a grant becomes a running session,
+and how resources come back. :ref:`label-running-with-prrte` describes
+how the two are started and paired in the first place.
+
+The runtime here is the backbone, and ``dsched`` deals with its
+controller (see :ref:`label-overview-fit`). The examples use PRRTE,
+DynaSched's reference backbone. Everything that passes between the two
+is defined by PMIx, so another backbone that implements the same calls
+works the same way.
+
+The division of labour is simple:
+
+* **The runtime owns the hardware.** It discovers the nodes and what is
+  on them, runs the sessions it is told to run, and alone knows when
+  something it was running has stopped using a resource.
+
+* **dsched owns the schedule.** It decides who gets what, and tells the
+  runtime. It has no discovery code of its own, and treats as free only
+  what the runtime has given back.
+
+.. contents:: On this page
+   :local:
+   :depth: 1
+
+
+Startup: learning the inventory
+-------------------------------
+
+Once ``dsched`` is attached to the backbone controller - whichever of
+the two started first - it asks the controller for its nodes with a
+``PMIX_QUERY_ALLOCATION`` query. The controller answers once its DVM is
+ready, so the answer describes every node. Each node is reported as a
+``PMIX_NODE_INFO`` array of:
+
+* its name (``PMIX_HOSTNAME``) and any aliases;
+* its number of slots (``PMIX_NUM_SLOTS``);
+* the processing units the runtime can use and allocate on it
+  (``PMIX_AVAIL_CPUSET``) - which may be fewer than the hardware has, if
+  the runtime was itself given only some of them;
+* the index of its topology (``PMIX_TOPOLOGY_INDEX``), and, for a node
+  that differs from that topology - a failed core, a missing device -
+  how it differs (``PMIX_TOPOLOGY_DIFF``, an hwloc topology diff).
+
+Nodes of the same hardware share a topology, so each topology is sent
+once, as a ``PMIX_TOPOLOGY_INFO`` array holding the topology and the
+index the nodes refer to it by.
+
+From each node's topology, its differences and the processing units it
+offers, ``dsched`` works out the node's *inventory*: its cores, each
+with the processing units of it the node offers, and its devices - GPUs,
+NICs and block devices, named by PCI bus id - each placed in the package
+and NUMA domain it is local to. ``dsched -v`` shows each node's
+inventory as it is built.
+
+The nodes the DVM started with are its *default session*, session 0.
+That is the pool ``dsched`` grants from. ``dsched`` numbers the sessions
+it creates from 1, so its sessions and the runtime's default session
+never share an id.
+
+The inventory is taken once, at startup. A node the runtime gains or
+loses afterwards is not yet seen.
+
+
+Resource definitions
+--------------------
+
+Everything ``dsched`` grants is a whole number of *resource blocks*.
+Each node is cut into blocks as soon as its inventory is known.
+
+**The site's blocks** are defined with the MCA parameter
+``dsched_resource_blocks``. The block named ``mau`` is the *minimum
+allocatable unit*: what a request for some number of cpus is granted
+in. It is one whole node unless the site says otherwise - for example,
+``mau:core=4`` makes it four cores of one package. The syntax, and how
+nodes are cut into blocks, are described under RESOURCE BLOCKS in
+:ref:`dynasched(7) <man7-dynasched>`.
+
+**A user's own blocks** are defined with ``PMIx_Resource_block()``. The
+call goes to the user's controller, which passes it on to ``dsched``,
+saying who the user is (``PMIX_REQUESTOR``) and which session it runs
+in (``PMIX_SESSION_ID``). A user's block is named within that session:
+two jobs in one session see the same blocks, and jobs in different
+sessions can use the same name for different things. It is the
+session, not any one allocation, that names them, because a session
+can be made of several allocation operations - an extension adds one -
+and its blocks are wanted for every request made from it. A user that
+runs in no session of ``dsched``'s, such as a tool, or a job in the
+DVM's default session, keeps its blocks under its own namespace. A
+session's blocks go when the session ends.
+
+A user's block is granted as the blocks of the minimum allocatable unit
+that hold it, since only whole units are allocated.
+
+**What can be asked.** Anyone can ask ``dsched`` with
+``PMIx_Query_info()`` for:
+
+* ``PMIX_QUERY_MIN_ALLOC_UNIT``: the minimum allocatable unit, as an
+  array of ``pmix_resource_unit_t``;
+* ``PMIX_QUERY_RES_BLOCKS``: the names of the site's blocks and of the
+  requester's own;
+* ``PMIX_QUERY_RES_BLOCK_DEF``: what one of them holds.
+
+
+How a request reaches dsched
+----------------------------
+
+A process asks for resources with ``PMIx_Allocation_request()``. Its
+PMIx server is part of its DVM, so the request goes to that DVM's
+controller, and up the chain of controllers to the backbone controller,
+which passes it to ``dsched``. A tool may instead connect to ``dsched``
+directly.
+
+A controller passing a request on adds what only it can say:
+
+* **who asked** - the process (``PMIX_REQUESTOR``), and the user and
+  group the controller established for it (``PMIX_ORIGIN_USERID``,
+  ``PMIX_ORIGIN_GRPID``). To ``dsched``'s PMIx, the controller itself
+  is the requester, so ``dsched`` takes the user and group the
+  controller names - from its system controller, root, or its own user
+  only;
+* **whom the allocation is for** - ``PMIX_ALLOC_UID`` and
+  ``PMIX_ALLOC_GID``, which PRRTE settles before passing the request
+  on;
+* **which session the requester runs in** - ``PMIX_SESSION_ID``, which
+  is where ``dsched`` looks for the blocks the requester defined. A
+  release or extension may name the session it acts on itself; the
+  requester's own session is then only the default.
+
+``dsched`` turns the request into a number of blocks - of the minimum
+allocatable unit, of whole nodes, or of the block it names - and queues
+it for a scheduling round. A request ``dsched`` could never meet is
+refused at once, and one that names resources it cannot place yet, such
+as specific cpus or memory, is refused rather than silently ignored.
+
+
+Granting: the directive, then the answer
+----------------------------------------
+
+A grant is two messages, sent in this order:
+
+#. **The directive.** ``dsched`` directs the backbone controller to
+   instantiate the session, with ``PMIx_Session_control()`` and
+   ``PMIX_SESSION_INSTANTIATE``. The directive names the session by
+   ``dsched``'s session id and the allocation by its ``PMIX_ALLOC_ID``,
+   and carries what was granted, whom it belongs to, and who asked.
+   This is what makes the session: the runtime creates a session only
+   when the scheduler directs it to.
+
+#. **The answer.** Once the controller has instantiated the session,
+   ``dsched`` answers the request. The answer tells the requester what
+   it was granted; it is not an instruction to anyone. If the controller
+   refuses the directive, nothing was made, the grant is undone, and the
+   requester is given the controller's error instead.
+
+.. graphviz::
+   :caption: A grant: the directive goes first, and the answer follows
+             once the session exists.
+   :alt: A process asks its controller for resources; the controller
+         passes the request to dsched. dsched decides, then directs the
+         backbone controller to instantiate the session. When that has
+         been done, dsched answers the request, and the controller
+         passes the answer to the process.
+
+   digraph grant {
+       rankdir=LR;
+       node [shape=box, style="rounded", fontname="Helvetica"];
+       edge [fontname="Helvetica", fontsize=10];
+
+       proc   [label="requesting\nprocess"];
+       ctrl   [label="backbone\ncontroller"];
+       dsched [label="dsched", style="rounded,bold"];
+
+       proc -> ctrl   [label="1. request"];
+       ctrl -> dsched [label="2. request, passed on"];
+       dsched -> ctrl [label="3. INSTANTIATE", style=bold];
+       ctrl -> dsched [label="4. done"];
+       dsched -> ctrl [label="5. answer"];
+       ctrl -> proc   [label="6. answer"];
+   }
+
+The directive and the answer travel over different connections, so
+nothing but this order would let the runtime count on seeing the
+directive first. Because it does, the runtime can rely on it: when the
+answer to a request it passed on arrives, PRRTE finds the session the
+answer names and finishes it from the request - which namespace owns
+it, what becomes of its nodes when that namespace ends, and that it
+lives as long as that namespace rather than on its own. Those are
+things only the request says, and ``dsched`` is not asked to understand
+them.
+
+The order also means a grant reaches the runtime even when the runtime
+never sees the answer:
+
+* a tool that asked ``dsched`` directly gets its answer from ``dsched``,
+  but the session is the directive's;
+* a request made with ``PMIX_ALLOC_NOT_WAITING`` is answered at once,
+  with the ``PMIX_ALLOC_ID`` it will be granted under, and its grant
+  arrives later by directive alone.
+
+What was granted is described node by node in
+``PMIX_ALLOC_NODE_RESOURCES``, in both the directive and the answer:
+each node's name and, for a node not granted whole, the processing
+units (``PMIX_ALLOC_CPUSET``) and devices (``PMIX_ALLOC_DEVICES``)
+granted there. PRRTE gives a session whole nodes only, so for now it
+refuses a directive that grants part of one.
+
+
+Giving back
+-----------
+
+A resource is free only once the runtime has given it back. Being asked
+to release it is not enough: the runtime's jobs and daemons may still
+be on it, and granting it again would collide with them. So ``dsched``
+holds what a session had until the runtime says it is done with it,
+which it does with ``PMIx_Session_control()``:
+
+* ``PMIX_SESSION_COMPLETE`` - the session is over, and everything it
+  held is free. PRRTE sends it however the session ends: its jobs
+  finishing, a terminate, its time limit, a release of the whole
+  allocation, or the namespace that owns it ending. Where the session's
+  nodes are shrunk out of the DVM, it is sent once the shrink has
+  finished.
+
+* ``PMIX_SESSION_RETURNED`` - some of the session's nodes are free,
+  named in ``PMIX_SESSION_RESOURCES``, and the session goes on. PRRTE
+  sends it once a release of some of a session's nodes has shrunk them
+  out of the DVM.
+
+A release can reach ``dsched`` two ways:
+
+* **Through the controller.** The controller passes the release on, and
+  acts on ``dsched``'s answer: ``dsched`` answers it at once, and holds
+  the resources until the controller reports them back.
+
+* **Any other way** - a tool asking ``dsched`` directly. The runtime has
+  not heard of it, so ``dsched`` directs the controller to terminate
+  the session (``PMIX_SESSION_TERMINATE``), and the session's resources
+  come back as for any other ending. Nothing yet directs a runtime to
+  release only part of a session, so a release of some of a session's
+  nodes is accepted only through the controller.
+
+.. graphviz::
+   :caption: Resources are freed by the runtime's report, not by the
+             release.
+   :alt: A release passed on by the controller is answered by dsched
+         at once. The controller then shrinks the nodes out of the DVM
+         and reports the session complete, or the nodes returned, and
+         only then does dsched free them.
+
+   digraph giveback {
+       rankdir=LR;
+       node [shape=box, style="rounded", fontname="Helvetica"];
+       edge [fontname="Helvetica", fontsize=10];
+
+       ctrl   [label="backbone\ncontroller"];
+       dsched [label="dsched", style="rounded,bold"];
+
+       ctrl -> dsched [label="1. release, passed on"];
+       dsched -> ctrl [label="2. answer (resources still held)"];
+       ctrl -> ctrl   [label="3. shrink the nodes out"];
+       ctrl -> dsched [label="4. COMPLETE or RETURNED", style=bold];
+   }
+
+A request waiting for resources held this way is granted as soon as the
+report frees them.
+
+
+What is not there yet
+---------------------
+
+The collaboration is being built a step at a time, and
+:ref:`dynasched(7) <man7-dynasched>` lists what ``dsched`` does and does
+not do yet. Of what this chapter describes:
+
+* an allocation is not yet extended by ``PMIX_SESSION_EXTEND``: a
+  request to grow one is refused;
+* PRRTE gives a session whole nodes only, so a minimum allocatable unit
+  smaller than a node cannot yet be granted to it;
+* the inventory is taken once, and later changes to the runtime's nodes
+  are not seen;
+* a request for resources to go to the DVM's general pool
+  (``PMIX_ALLOC_SHARE``) is not supported under a scheduler.
