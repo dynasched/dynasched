@@ -208,9 +208,15 @@ what it wants done by the directive it passes:
    control`_). A release the controller passed on is answered at once,
    and the controller acts on the answer; a release made any other way
    directs the controller to terminate the session
-   (``PMIX_SESSION_TERMINATE``), and is answered with its outcome. A
-   release of some of such a session's nodes still frees them when it
-   is answered.
+   (``PMIX_SESSION_TERMINATE``), and is answered with its outcome.
+
+   A release of some of such a session's nodes is likewise held until
+   the controller reports them returned (``PMIX_SESSION_RETURNED``; see
+   `Session control`_), when the PMIx ``dsched`` was built with defines
+   it - with an older one, they are freed when the release is answered.
+   Only a release the controller passed on can be one of some of a
+   session's nodes: nothing yet directs a controller to release part of
+   a session, so any other is refused with ``PMIX_ERR_NOT_SUPPORTED``.
 
 Any other directive is refused with ``PMIX_ERR_NOT_SUPPORTED``.
 
@@ -287,9 +293,13 @@ The system controller reports that a session it instantiated for
 session by its id and each job that ran in it
 (``PMIX_JOB_INFO_ARRAY``, with ``PMIX_NSPACE`` and
 ``PMIX_JOB_TERM_STATUS``). ``dsched`` then frees what the session held.
-Only the system controller may report a session complete; anyone else
-is refused with ``PMIX_ERR_NO_PERMISSIONS``, and a session ``dsched``
-does not know is ``PMIX_ERR_NOT_FOUND``.
+It reports that some of a session's nodes have come back while the
+session goes on with ``PMIX_SESSION_RETURNED``, naming them in
+``PMIX_SESSION_RESOURCES`` (``PMIX_ALLOC_NODE_LIST``); ``dsched`` then
+frees what the session held on them. Only the system controller may
+report a session complete or returned; anyone else is refused with
+``PMIX_ERR_NO_PERMISSIONS``, and a session ``dsched`` does not know is
+``PMIX_ERR_NOT_FOUND``.
 
 Any other session-control request is refused with
 ``PMIX_ERR_NOT_SUPPORTED``: none is implemented yet.
@@ -511,12 +521,8 @@ scheduler does is not there yet:
 
 * The ``energy`` metric and the ``stdfd`` logger do nothing yet.
 
-* Of session control, only a controller's report that a session is
-  complete is implemented.
-
-* A release of some of a session's nodes frees them when it is answered,
-  not when the runtime has given them back: there is not yet a way for
-  the runtime to say it has given back part of a session.
+* Of session control, only a controller's reports that a session is
+  complete, or has given back some of its nodes, are implemented.
 
 
 FILES

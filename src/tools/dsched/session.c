@@ -538,11 +538,66 @@ static pmix_status_t session_complete(dsched_req_t *req)
     return PMIX_SUCCESS;
 }
 
+#if defined(PMIX_SESSION_RETURNED)
+/* The controller reports some of a session it runs has come back - the
+ * nodes its PMIX_SESSION_RESOURCES names - while the session goes on */
+static pmix_status_t session_returned(dsched_req_t *req)
+{
+    dsched_session_t *session = NULL, *s;
+    pmix_data_array_t *darray;
+    pmix_info_t *res;
+    char **nodes = NULL;
+    size_t n, m;
+    int k;
+
+    for (k = 0; NULL == session && k < dsched_globals.sessions.size; k++) {
+        s = (dsched_session_t *) pmix_pointer_array_get_item(&dsched_globals.sessions, k);
+        if (NULL != s && s->on_rte && s->session_id == req->sessionID) {
+            session = s;
+        }
+    }
+    if (NULL == session) {
+        return PMIX_ERR_NOT_FOUND;
+    }
+    for (n = 0; n < req->ndata; n++) {
+        if (!PMIX_CHECK_KEY(&req->data[n], PMIX_SESSION_RESOURCES)) {
+            continue;
+        }
+        if (PMIX_DATA_ARRAY != req->data[n].value.type ||
+            NULL == (darray = req->data[n].value.data.darray) || PMIX_INFO != darray->type) {
+            return PMIX_ERR_BAD_PARAM;
+        }
+        res = (pmix_info_t *) darray->array;
+        for (m = 0; m < darray->size; m++) {
+            if (!PMIX_CHECK_KEY(&res[m], PMIX_ALLOC_NODE_LIST)) {
+                continue;
+            }
+            if (PMIX_STRING != res[m].value.type || NULL == res[m].value.data.string ||
+                PMIX_SUCCESS != pmix_preg.parse_nodes(res[m].value.data.string, &nodes)) {
+                PMIx_Argv_free(nodes);
+                return PMIX_ERR_BAD_PARAM;
+            }
+        }
+    }
+    if (NULL == nodes) {
+        // it says nothing came back
+        return PMIX_ERR_BAD_PARAM;
+    }
+    pmix_output_verbose(1, dsched_globals.output,
+                        "%s session %u (%s) gave back %d of its nodes - they are free",
+                        PMIX_NAME_PRINT(&dsched_globals.myid), session->session_id,
+                        session->alloc_refid, (int) PMIx_Argv_count(nodes));
+    dsched_session_returned(session, nodes);
+    PMIx_Argv_free(nodes);
+    return PMIX_SUCCESS;
+}
+#endif
+
 static void session_control(int fd, short args, void *cbdata)
 {
     dsched_req_t *req = (dsched_req_t*)cbdata;
     pmix_status_t rc = PMIX_ERR_NOT_SUPPORTED;
-    bool complete = false;
+    bool complete = false, returned = false;
     size_t n;
     DSCHED_HIDE_UNUSED_PARAMS(fd, args);
 
@@ -553,17 +608,25 @@ static void session_control(int fd, short args, void *cbdata)
     for (n = 0; n < req->ndata; n++) {
         if (PMIX_CHECK_KEY(&req->data[n], PMIX_SESSION_COMPLETE)) {
             complete = (PMIX_BOOL_TRUE == PMIx_Value_true(&req->data[n].value));
+#if defined(PMIX_SESSION_RETURNED)
+        } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_SESSION_RETURNED)) {
+            returned = (PMIX_BOOL_TRUE == PMIx_Value_true(&req->data[n].value));
+#endif
         }
     }
     /* Only the runtime that ran a session can say it is over. Nothing
      * else is supported yet - say so, rather than leave the requestor
      * waiting for a reply */
-    if (complete) {
-        if (dsched_globals.controller_connected &&
-            PMIx_Check_procid(&req->requestor, &dsched_globals.syscontroller)) {
-            rc = session_complete(req);
-        } else {
+    if (complete || returned) {
+        if (!dsched_globals.controller_connected ||
+            !PMIx_Check_procid(&req->requestor, &dsched_globals.syscontroller)) {
             rc = PMIX_ERR_NO_PERMISSIONS;
+        } else if (complete) {
+            rc = session_complete(req);
+#if defined(PMIX_SESSION_RETURNED)
+        } else {
+            rc = session_returned(req);
+#endif
         }
     }
     if (PMIX_SUCCESS != rc) {
