@@ -293,6 +293,18 @@ static void request_init(int fd, short args, void *cbdata)
                 }
             }
 
+#if defined(PMIX_ALLOC_TIME_LIMIT)
+        } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_TIME_LIMIT)) {
+            /* the limit an existing allocation is to have from now on */
+            take_string(&req->data[n], &req->tlimit, &rcerr);
+            if (NULL != req->tlimit) {
+                req->timeset = dsched_parse_time(req->tlimit);
+                if (0 > req->timeset && PMIX_SUCCESS == rcerr) {
+                    rcerr = PMIX_ERR_BAD_PARAM;
+                }
+            }
+#endif
+
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_QUEUE)) {
             take_string(&req->data[n], &req->queue, &rcerr);
             not_acted_on(&req->data[n]);
@@ -363,6 +375,12 @@ static void request_init(int fd, short args, void *cbdata)
         rcerr = PMIX_ERR_BAD_PARAM;
     }
     if (PMIX_SUCCESS == rcerr && (0 > req->num_nodes || 0 > req->num_cpus)) {
+        rcerr = PMIX_ERR_BAD_PARAM;
+    }
+    /* more or less time, or a given limit - not both; and a new allocation
+     * has no limit yet to set */
+    if (PMIX_SUCCESS == rcerr && NULL != req->tlimit &&
+        (NULL != req->time || PMIX_ALLOC_NEW == req->directive)) {
         rcerr = PMIX_ERR_BAD_PARAM;
     }
 

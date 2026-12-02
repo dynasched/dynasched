@@ -262,9 +262,16 @@ of those is the requester's. A release can reach ``dsched`` two ways:
 * **Any other way** - a tool asking ``dsched`` directly. The runtime has
   not heard of it, so ``dsched`` directs the controller to terminate
   the session (``PMIX_SESSION_TERMINATE``), and the session's resources
-  come back as for any other ending. Nothing yet directs a runtime to
-  release only part of a session, so a release of some of a session's
-  nodes is accepted only through the controller.
+  come back as for any other ending. A release of only some of a
+  session's nodes is carried out by directing the controller to release
+  them (``PMIX_SESSION_REDUCE``), and they come back as any other
+  returned nodes do.
+
+Time comes back the same way it is extended. A release may give some
+back (``PMIX_ALLOC_TIME``, taken off what the limit has left), and an
+extension or a release may set the limit outright
+(``PMIX_ALLOC_TIME_LIMIT``). ``dsched`` directs the controller to apply
+either change (``PMIX_SESSION_REDUCE``, ``PMIX_SESSION_EXTEND``).
 
 .. graphviz::
    :caption: Resources are freed by the runtime's report, not by the

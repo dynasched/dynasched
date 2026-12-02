@@ -286,6 +286,8 @@ typedef struct dsched_req_s {
     float memsize;
     char *time;         // length of time allocation should be granted for
     long timelimit;     // ...in seconds, or -1 if the request gave none
+    char *tlimit;       // PMIX_ALLOC_TIME_LIMIT: the limit to have from now on
+    long timeset;       // ...in seconds, or -1 if the request gave none
     char *queue;
     bool preemptible;   // jobs in allocation are preemptible
     char *lend;

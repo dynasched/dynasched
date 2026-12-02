@@ -217,7 +217,11 @@ what it wants done by the directive it passes:
    running job's growth comes first. More time alone is granted at
    once: nothing limits it yet. The time is added to what the
    allocation's limit has left - it extends the limit rather than
-   replacing it - and an allocation with no limit keeps none.
+   replacing it - and an allocation with no limit keeps none. An
+   extension may give the limit outright instead, with
+   ``PMIX_ALLOC_TIME_LIMIT`` - how long the allocation is to run from
+   now, longer or shorter - where the PMIx ``dsched`` was built with
+   defines it. It may not give both.
 
    With a system controller attached, ``dsched`` directs it to extend
    the session (``PMIX_SESSION_EXTEND``), giving the resources added
@@ -256,9 +260,22 @@ what it wants done by the directive it passes:
    the controller reports them returned (``PMIX_SESSION_RETURNED``; see
    `Session control`_), when the PMIx ``dsched`` was built with defines
    it - with an older one, they are freed when the release is answered.
-   Only a release the controller passed on can be one of some of a
-   session's nodes: nothing yet directs a controller to release part of
-   a session, so any other is refused with ``PMIX_ERR_NOT_SUPPORTED``.
+   A release of some of a session's nodes that did not come through the
+   controller is one it has not heard of, so ``dsched`` directs it to
+   release them (``PMIX_SESSION_REDUCE``), and answers once it has. Such
+   a release may take nodes from one allocation only. With a PMIx that
+   does not define ``PMIX_SESSION_REDUCE``, nothing can direct it, and
+   such a release is refused with ``PMIX_ERR_NOT_SUPPORTED``.
+
+   A release may also give back time, where the PMIx ``dsched`` was
+   built with defines ``PMIX_SESSION_REDUCE``: ``PMIX_ALLOC_TIME`` is
+   taken off what the allocation's limit has left, and
+   ``PMIX_ALLOC_TIME_LIMIT`` sets the limit outright, as for an
+   extension. Time belongs to an allocation, so the release must name
+   one; it may name some of its nodes too, but a release of time never
+   releases the whole allocation. Time taken down to nothing ends it.
+   The controller is directed to apply the change
+   (``PMIX_SESSION_REDUCE``), and the release answered once it has.
 
 ``PMIX_ALLOC_REQ_CANCEL``
    Cancel a request that is waiting: the one the requester's user made
