@@ -126,7 +126,8 @@ typedef struct {
     char *name;
     pmix_resource_unit_t *units;
     size_t nunits;
-    // NULL for the site's; else whose it is
+    // NULL for the site's; else whose it is: "s:" and the id of the
+    // session it was defined in, or "n:" and the namespace that defined it
     char *scope;
 } dsched_blockdef_t;
 DSCHED_EXPORT PMIX_CLASS_DECLARATION(dsched_blockdef_t);
@@ -287,13 +288,10 @@ typedef struct dsched_req_s {
     char **nodes_excluded;
     // blocks asked for (PMIX_ALLOC_RES_BLOCK, PMIX_ALLOC_NUM_BLOCKS): the
     // definition, retained - the site's, or a user's in the requester's
-    // scope - and how many
+    // session (sessionID), else its namespace - and how many
     char *rblock;
     uint64_t nblocks;
     dsched_blockdef_t *rbdef;
-    // the session a user's definitions are looked for in, if the request
-    // names one (PMIX_ALLOC_ID)
-    char *scope;
     // requests that repeat this one (the same user and PMIX_ALLOC_REQ_ID)
     // while it waits: dsched_req_item_t, answered as it is
     pmix_list_t followers;
@@ -318,7 +316,9 @@ typedef struct dsched_req_s {
     // (default), "minutes", "hours", days, or weeks, or you can ask that the
     // allocation be made "today" or "tomorrow".
     char *begintime;
-    // assigned session info
+    // PMIX_SESSION_ID: for a NEW, the session the requester runs in, as its
+    // controller says; for a RELEASE, the session to release, if the
+    // request does not name it by PMIX_ALLOC_ID
     uint32_t sessionID;
     // time request was received
     time_t received;

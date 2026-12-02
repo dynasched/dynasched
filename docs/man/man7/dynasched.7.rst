@@ -254,9 +254,14 @@ A user defines a resource block of its own with
 ``PMIx_Resource_block()``, which its system controller passes on to
 ``dsched``, and then asks for blocks of it by name. A block's name is
 unique within the session of whoever defined it: ``dsched`` keeps a
-definition in the session the controller names (``PMIX_ALLOC_ID``), or
-else with the requester (``PMIX_REQUESTOR``), and drops it when that
-session is released.
+definition in the session the controller says the requester runs in
+(``PMIX_SESSION_ID``), or else with the requester (``PMIX_REQUESTOR``),
+and drops it when that session ends. A request for blocks finds the
+definition the same way: the controller adds the requester's session to
+an allocation request that names none itself. It is the session, not an
+allocation, because a session outlives any one allocation operation on
+it - an extension, for example - and its blocks are wanted for every
+request made from it.
 
 * ``PMIX_RESOURCE_BLOCK_DEFINE`` defines it, with the same rules as the
   site's blocks (see `RESOURCE BLOCKS`_). A name the site already uses,
@@ -453,11 +458,6 @@ scheduler does is not there yet:
   runtime is not yet told to instantiate the session. PRRTE accepts a
   grant that holds whole nodes, and refuses one that holds part of a
   node until it can give a session part of a node.
-
-* A request from a process in one of the DVM's sessions finds the
-  blocks it defined there only if the request names that session
-  (``PMIX_ALLOC_ID``); otherwise it finds those defined under its own
-  name.
 
 * An allocation is held until it is released, even if its holder goes
   away.

@@ -12,11 +12,13 @@
  *
  * A user defines, extends, shrinks or deletes a block of its own with
  * PMIx_Resource_block(); a controller passes the call on to us, naming the
- * requester (PMIX_REQUESTOR) and, for a process in one of our sessions, the
- * session (PMIX_ALLOC_ID). A block's name is unique within the session of
- * whoever defined it, so the definitions are kept by scope: that session,
- * or - for a requester in none - the requester's own namespace. A scope's
- * definitions go when its session is released. The site's blocks cannot be
+ * requester (PMIX_REQUESTOR) and the session it runs in (PMIX_SESSION_ID).
+ * A block's name is unique within the session of whoever defined it, so the
+ * definitions are kept by scope: that session, if it is one of ours, or -
+ * for a requester in none - the requester's own namespace. A session, not
+ * an allocation: a session outlives any one allocation operation on it, and
+ * its blocks are wanted for every request made from it. A scope's
+ * definitions go when its session ends. The site's blocks cannot be
  * redefined.
  *
  * Everything here runs on dsched_globals.evbase, but for the upcall, which
@@ -25,6 +27,7 @@
 
 #include "dsched_config.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -67,32 +70,45 @@ static void rbdes(dsched_rb_caddy_t *p)
 }
 static PMIX_CLASS_INSTANCE(dsched_rb_caddy_t, pmix_object_t, rbcon, rbdes);
 
-/* The scope a requester's definitions belong to: the session a request
- * names, if it is one of ours, else the requester's namespace */
-static const char *scope_of(const pmix_proc_t *requestor, const pmix_info_t *info, size_t ninfo,
-                            pmix_proc_t *who)
+/* A scope's key: "s:" and the session's id, or "n:" and the namespace -
+ * the prefix keeps a namespace from ever reading as a session */
+void dsched_blocks_scope(uint32_t sessionID, const pmix_proc_t *requestor,
+                         dsched_scope_t key)
 {
     dsched_session_t *session;
-    const char *allocid = NULL;
-    size_t n;
     int k;
+
+    for (k = 0; UINT32_MAX != sessionID && k < dsched_globals.sessions.size; k++) {
+        session = (dsched_session_t *) pmix_pointer_array_get_item(&dsched_globals.sessions, k);
+        if (NULL != session && sessionID == session->session_id) {
+            snprintf(key, sizeof(dsched_scope_t), "s:%u", sessionID);
+            return;
+        }
+    }
+    snprintf(key, sizeof(dsched_scope_t), "n:%s", requestor->nspace);
+}
+
+/* The scope a requester's definitions belong to: the session a request
+ * names, if it is one of ours, else the requester's namespace. *who is the
+ * requester - the one a controller names, or else the caller */
+static void scope_of(const pmix_proc_t *requestor, const pmix_info_t *info, size_t ninfo,
+                     pmix_proc_t *who, dsched_scope_t key)
+{
+    uint32_t sessionID = UINT32_MAX;
+    size_t n;
 
     PMIx_Load_procid(who, requestor->nspace, requestor->rank);
     for (n = 0; NULL != info && n < ninfo; n++) {
         if (PMIX_CHECK_KEY(&info[n], PMIX_REQUESTOR) && PMIX_PROC == info[n].value.type &&
             NULL != info[n].value.data.proc) {
             PMIx_Load_procid(who, info[n].value.data.proc->nspace, info[n].value.data.proc->rank);
-        } else if (PMIX_CHECK_KEY(&info[n], PMIX_ALLOC_ID) && PMIX_STRING == info[n].value.type) {
-            allocid = info[n].value.data.string;
+        } else if (PMIX_CHECK_KEY(&info[n], PMIX_SESSION_ID) &&
+                   PMIX_SUCCESS != PMIx_Value_get_number(&info[n].value, &sessionID,
+                                                         PMIX_UINT32)) {
+            sessionID = UINT32_MAX;
         }
     }
-    for (k = 0; NULL != allocid && k < dsched_globals.sessions.size; k++) {
-        session = (dsched_session_t *) pmix_pointer_array_get_item(&dsched_globals.sessions, k);
-        if (NULL != session && 0 == strcmp(session->alloc_refid, allocid)) {
-            return session->alloc_refid;
-        }
-    }
-    return who->nspace;
+    dsched_blocks_scope(sessionID, who, key);
 }
 
 /* add (sign 1) or take away (sign -1) units of a definition */
@@ -149,14 +165,14 @@ static void resource_block(int sd, short args, void *cbdata)
     dsched_rb_caddy_t *cd = (dsched_rb_caddy_t *) cbdata;
     dsched_blockdef_t *def;
     pmix_proc_t who;
-    const char *scope;
+    dsched_scope_t scope;
     char *error = NULL;
     pmix_status_t rc;
     DSCHED_HIDE_UNUSED_PARAMS(sd, args);
 
     PMIX_ACQUIRE_OBJECT(cd);
 
-    scope = scope_of(&cd->requestor, cd->info, cd->ninfo, &who);
+    scope_of(&cd->requestor, cd->info, cd->ninfo, &who, scope);
     def = dsched_blockdef_find(&dsched_globals.userdefs, cd->block, scope);
 
     switch (cd->directive) {
@@ -249,10 +265,12 @@ pmix_status_t dsched_resource_block_fn(const pmix_proc_t *requestor,
     return PMIX_SUCCESS;
 }
 
-void dsched_blocks_drop_scope(const char *scope)
+void dsched_blocks_drop_session(uint32_t sessionID)
 {
     dsched_blockdef_t *def, *next;
+    dsched_scope_t scope;
 
+    snprintf(scope, sizeof(scope), "s:%u", sessionID);
     PMIX_LIST_FOREACH_SAFE (def, next, &dsched_globals.userdefs, dsched_blockdef_t) {
         if (NULL != def->scope && 0 == strcmp(def->scope, scope)) {
             pmix_list_remove_item(&dsched_globals.userdefs, &def->super);
@@ -279,13 +297,14 @@ pmix_status_t dsched_blocks_query(const char *key, const pmix_query_t *q,
 {
     dsched_blockdef_t *def;
     pmix_proc_t who;
-    const char *scope, *name = NULL;
+    dsched_scope_t scope;
+    const char *name = NULL;
     char **names = NULL;
     pmix_data_array_t darray;
     pmix_status_t rc;
     size_t n;
 
-    scope = scope_of(requestor, q->qualifiers, q->nqual, &who);
+    scope_of(requestor, q->qualifiers, q->nqual, &who, scope);
     if (0 == strcmp(key, PMIX_QUERY_MIN_ALLOC_UNIT)) {
         def = dsched_blockdef_find(&dsched_globals.blockdefs, "mau", NULL);
         return (NULL == def) ? PMIX_ERR_NOT_FOUND : add_units(results, key, def);

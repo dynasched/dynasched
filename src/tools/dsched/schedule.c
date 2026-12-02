@@ -567,7 +567,7 @@ pmix_status_t dsched_release_allocation(dsched_req_t *req)
                         (0 < nleft) ? " in part" : "");
     if (0 == nleft) {
         /* the blocks its users defined go with it */
-        dsched_blocks_drop_scope(session->alloc_refid);
+        dsched_blocks_drop_session(session->session_id);
         pmix_pointer_array_set_item(&dsched_globals.sessions, session->index, NULL);
         PMIX_RELEASE(session);
     }
