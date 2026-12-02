@@ -215,8 +215,9 @@ what it wants done by the directive it passes:
    are scheduled like a new allocation, except that an extension waits
    ahead of every new allocation, and behind any earlier extension: a
    running job's growth comes first. More time alone is granted at
-   once: nothing limits it yet. The time is counted from when the
-   extension is applied.
+   once: nothing limits it yet. The time is added to what the
+   allocation's limit has left - it extends the limit rather than
+   replacing it - and an allocation with no limit keeps none.
 
    With a system controller attached, ``dsched`` directs it to extend
    the session (``PMIX_SESSION_EXTEND``), giving the resources added
