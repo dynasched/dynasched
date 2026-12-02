@@ -117,6 +117,22 @@ its DVM is ready, so the answer describes all of the DVM's nodes.
 
 Either way, ``dsched`` ends up allocating the DVM's nodes. ``dsched``
 has no source of nodes of its own: the backbone owns the inventory.
+**Seeding the DVM for testing.** A DVM pointed at a scheduler usually
+starts on its head node alone, since it is the scheduler's job to give
+it nodes. To try ``dsched`` on a few machines, start the DVM on them
+with ``--host`` or ``--hostfile`` and set ``ras_pmix_seed_pool``:
+
+.. code-block:: sh
+
+   prte --daemonize --system-server --scheduler system --hostfile myhosts \
+        --prtemca pmix_system_controller 1 --prtemca prte_elastic_mode 1 \
+        --prtemca ras_pmix_seed_pool 1
+
+Those nodes become the DVM's default session, and ``dsched`` grants
+from them as it would from any controller's nodes. Without
+``ras_pmix_seed_pool``, PRRTE does not use the hosts it was given, and
+says so. Seeding is meant for testing and development.
+
 What happens from there - the inventory, resource definitions, grants
 and returns - is described in :ref:`label-working-with-the-runtime`.
 
