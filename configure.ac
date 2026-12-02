@@ -988,6 +988,7 @@ AC_CONFIG_FILES([
     src/tools/dsterm/Makefile
     test/Makefile
     test/unit/Makefile
+    examples/Makefile
 ])
 
 
