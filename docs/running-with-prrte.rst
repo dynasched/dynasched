@@ -117,6 +117,7 @@ its DVM is ready, so the answer describes all of the DVM's nodes.
 
 Either way, ``dsched`` ends up allocating the DVM's nodes. ``dsched``
 has no source of nodes of its own: the backbone owns the inventory.
+
 **Seeding the DVM for testing.** A DVM pointed at a scheduler usually
 starts on its head node alone, since it is the scheduler's job to give
 it nodes. To try ``dsched`` on a few machines, start the DVM on them
