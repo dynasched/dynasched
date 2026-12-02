@@ -342,9 +342,9 @@ as the work it describes is done.
 
 **Application and runtime developers**
 
+* :ref:`label-requesting-allocations`
 * :ref:`label-working-with-the-runtime`
-* Requesting dynamic resources through PMIx: allocation requests,
-  session control, preemption and timeout warnings *(planned)*
+* Preemption and timeout warnings *(planned)*
 
 **DynaSched developers**
 
