@@ -117,6 +117,8 @@ its DVM is ready, so the answer describes all of the DVM's nodes.
 
 Either way, ``dsched`` ends up allocating the DVM's nodes. ``dsched``
 has no source of nodes of its own: the backbone owns the inventory.
+What happens from there - the inventory, resource definitions, grants
+and returns - is described in :ref:`label-working-with-the-runtime`.
 
 
 Naming the other explicitly

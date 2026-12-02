@@ -311,6 +311,7 @@ as the work it describes is done.
 
 * Deploying ``dsched`` with a backbone *(planned)*; for PRRTE, see
   :ref:`label-running-with-prrte`
+* :ref:`label-working-with-the-runtime`
 * Running privileged, and security *(planned)*
 * Expressing site policy *(planned)*
 * Metrics and the site's objective *(planned)*
@@ -329,6 +330,7 @@ as the work it describes is done.
 
 **Application and runtime developers**
 
+* :ref:`label-working-with-the-runtime`
 * Requesting dynamic resources through PMIx: allocation requests,
   session control, preemption and timeout warnings *(planned)*
 

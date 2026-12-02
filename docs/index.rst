@@ -28,6 +28,7 @@ Table of contents
    quickstart.rst
    installing-dsched/index.rst
    running-with-prrte.rst
+   working-with-the-runtime.rst
    developers/index.rst
    contributing.rst
    code-of-conduct.rst
