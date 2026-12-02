@@ -61,8 +61,9 @@ static dsched_blockdef_t *find_def(dsched_req_t *req)
  * PMIX_ALLOC_REQ_ID - is that request: a retry, say, by a requester that
  * could not tell whether it was heard. It is never granted twice. If the
  * first was granted, the repeat is given its answer now; if it is still
- * waiting, the repeat waits with it and is answered as it is. True if
- * req was taken care of so. */
+ * waiting - for a round, or for the controller to instantiate its grant -
+ * the repeat waits with it and is answered as it is. True if req was
+ * taken care of so. */
 static bool repeated(dsched_req_t *req)
 {
     dsched_session_t *session;
@@ -77,6 +78,16 @@ static bool repeated(dsched_req_t *req)
         session = (dsched_session_t *) pmix_pointer_array_get_item(&dsched_globals.sessions, n);
         if (NULL != session && NULL != session->user_refid && session->uid == req->uid &&
             0 == strcmp(session->user_refid, req->user_refid)) {
+            if (NULL != session->answering) {
+                pmix_output_verbose(1, dsched_globals.output,
+                                    "%s request %s from %s repeats one being instantiated (%s)",
+                                    PMIX_NAME_PRINT(&dsched_globals.myid), req->user_refid,
+                                    PMIX_NAME_PRINT(&req->requestor), session->alloc_refid);
+                item = PMIX_NEW(dsched_req_item_t);
+                item->req = req;  // the item takes the reference we were created with
+                pmix_list_append(&session->answering->followers, &item->super);
+                return true;
+            }
             pmix_output_verbose(1, dsched_globals.output,
                                 "%s request %s from %s repeats one already granted (%s)",
                                 PMIX_NAME_PRINT(&dsched_globals.myid), req->user_refid,
@@ -410,9 +421,18 @@ static void request_init(int fd, short args, void *cbdata)
         pmix_list_append(&dsched_globals.pending, &req->super);
         req->pending = true;
         if (notwaiting) {
-            // need to reply to requestor so they don't hang. That is
-            // the one reply the request gets
-            dsched_reply(req, PMIX_SUCCESS, NULL);
+            /* need to reply to requestor so they don't hang. That is the
+             * one reply the request gets, so it says what the allocation
+             * will be called - the grant reaches the runtime by the
+             * controller's instantiating it, not by this answer */
+            void *ack = PMIx_Info_list_start();
+
+            req->grant_id = dsched_new_alloc_id();
+            PMIx_Info_list_add(ack, PMIX_ALLOC_ID, req->grant_id, PMIX_STRING);
+            if (NULL != req->user_refid) {
+                PMIx_Info_list_add(ack, PMIX_ALLOC_REQ_ID, req->user_refid, PMIX_STRING);
+            }
+            dsched_reply(req, PMIX_SUCCESS, ack);
         }
         dsched_schedule_requests();
         return;

@@ -142,7 +142,31 @@ what it wants done by the directive it passes:
    A request that repeats one already made - the same user and the same
    ``PMIX_ALLOC_REQ_ID``, as a retry would - is that request, and is
    never granted twice: it is given the first one's answer, waiting for
-   it if the first one is still waiting.
+   it if the first one is still waiting - for a decision, or for the
+   controller to instantiate its grant.
+
+   A grant is carried out by the runtime that is to run the session.
+   With a system controller attached, ``dsched`` directs it to
+   instantiate the session with ``PMIx_Session_control()``
+   (``PMIX_SESSION_INSTANTIATE``), giving:
+
+   * the session's id, which is ``dsched``'s;
+   * ``PMIX_SESSION_RESOURCES``: the hosts granted
+     (``PMIX_ALLOC_NODE_LIST``) and what was granted on each
+     (``PMIX_ALLOC_NODE_RESOURCES``);
+   * ``PMIX_ALLOC_ID``, and ``PMIX_ALLOC_REQ_ID`` if the request gave
+     one;
+   * ``PMIX_ALLOC_UID`` and ``PMIX_ALLOC_GID``: whom it belongs to -
+     whom the request asked for, else the requester;
+   * ``PMIX_REQUESTOR``: the requester, so that a controller that
+     passed the request on can finish it.
+
+   The requester is answered once the controller has instantiated the
+   session; if the controller refuses, the grant is undone and the
+   requester is given the controller's error. The answer tells the
+   requester what it was granted - it is not what makes the session.
+   With no controller there is no runtime to direct, and the answer is
+   all there is.
 
    A grant is answered ``PMIX_SUCCESS``, with:
 
@@ -189,9 +213,12 @@ error: the request is refused with ``PMIX_ERR_BAD_PARAM``.
 A request is normally answered when it is decided, so the requester
 waits for its allocation. A request that carries
 ``PMIX_ALLOC_NOT_WAITING`` is answered ``PMIX_SUCCESS`` as soon as it
-has been accepted, and is scheduled afterwards; the requester learns
-what it was granted from a ``PMIX_QUERY_ALLOCATION`` query, which shows
-each allocated node's ``PMIX_ALLOC_ID`` and ``PMIX_ALLOC_REQ_ID``. A
+has been accepted, with the ``PMIX_ALLOC_ID`` it will be granted under
+(and its ``PMIX_ALLOC_REQ_ID``), and is scheduled afterwards. When it is
+granted, the controller instantiates the session as for any other
+grant; the requester learns what it was granted from a
+``PMIX_QUERY_ALLOCATION`` query, which shows each allocated node's
+``PMIX_ALLOC_ID`` and ``PMIX_ALLOC_REQ_ID``. A
 requester that disconnects while it is still waiting for an answer
 takes its request with it.
 
@@ -454,10 +481,10 @@ scheduler does is not there yet:
 * The pool is fixed at startup. Nodes the system controller gains or
   loses afterwards are not seen.
 
-* A grant reaches the requester only, in the answer to its request; a
-  runtime is not yet told to instantiate the session. PRRTE accepts a
-  grant that holds whole nodes, and refuses one that holds part of a
-  node until it can give a session part of a node.
+* A grant is instantiated by the system controller, but an allocation
+  is not yet extended by session control. PRRTE accepts a grant that
+  holds whole nodes, and refuses one that holds part of a node until it
+  can give a session part of a node.
 
 * An allocation is held until it is released, even if its holder goes
   away.

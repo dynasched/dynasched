@@ -77,6 +77,10 @@ extern void dsched_blocks_scope(uint32_t sessionID, const pmix_proc_t *requestor
                                 dsched_scope_t key);
 /* The definitions made in a session go when it ends */
 extern void dsched_blocks_drop_session(uint32_t sessionID);
+/* A new allocation id */
+extern char *dsched_new_alloc_id(void);
+/* A session is over: what it holds is free, its users' blocks go */
+extern void dsched_end_session(dsched_session_t *session);
 extern pmix_status_t dsched_blocks_query(const char *key, const pmix_query_t *q,
                                          const pmix_proc_t *requestor, void *results);
 

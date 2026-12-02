@@ -93,6 +93,11 @@ typedef struct dsched_session_s {
     uint32_t gid;
     pmix_pointer_array_t nodes;  // dsched_node_t, each one retained
     pmix_pointer_array_t blocks; // dsched_block_t granted, each one retained
+    // instantiated on our controller, which reports when it ends
+    bool on_rte;
+    // the request granted it, retained while the controller is asked to
+    // instantiate it: it is answered once the controller has
+    struct dsched_req_s *answering;
 } dsched_session_t;
 DSCHED_EXPORT PMIX_CLASS_DECLARATION(dsched_session_t);
 
@@ -320,6 +325,9 @@ typedef struct dsched_req_s {
     // controller says; for a RELEASE, the session to release, if the
     // request does not name it by PMIX_ALLOC_ID
     uint32_t sessionID;
+    // the PMIX_ALLOC_ID it is granted under, if it was given one before
+    // the grant - a request that does not wait is told it at once
+    char *grant_id;
     // time request was received
     time_t received;
     // assigned allocation - array of resources
