@@ -8,29 +8,33 @@
  */
 
 /*
- * alloc_release: release an allocation, or some of its nodes.
+ * alloc_release: release an allocation, some of its nodes, or some of
+ * its time.
  *
  *   alloc_release --uri FILE --id ALLOC_ID [--nodes HOST[,HOST...]]
+ *                 [--time T | --time-limit T]
  *
- * FILE holds the URI of the server to ask, as for alloc_new. Only the
- * user the allocation was granted to, or root, may release it. The
- * resources are free for others once the runtime has given them back,
+ * With neither nodes nor time, the whole allocation is released. With
+ * --nodes, only those of its nodes. With --time, that much is taken off
+ * what its time limit has left; with --time-limit, the limit is set to
+ * that, from now. A release of time never releases the whole allocation,
+ * though time taken down to nothing ends it.
+ *
+ * Only the user the allocation was granted to, or root, may release it.
+ * Resources are free for others once the runtime has given them back,
  * which may be a little after this returns.
- *
- * It uses PMIx's public API only, as any application or tool would.
  */
 
 #include <getopt.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
 
-#include <pmix_tool.h>
+#include "examples.h"
 
 static void usage(const char *prog)
 {
-    fprintf(stderr, "usage: %s --uri FILE --id ALLOC_ID [--nodes HOST[,HOST...]]\n", prog);
+    fprintf(stderr,
+            "usage: %s --uri FILE --id ALLOC_ID [--nodes HOST[,HOST...]]\n"
+            "          [--time T | --time-limit T]\n",
+            prog);
 }
 
 int main(int argc, char **argv)
@@ -39,65 +43,61 @@ int main(int argc, char **argv)
         {"uri", required_argument, NULL, 'u'},
         {"id", required_argument, NULL, 'i'},
         {"nodes", required_argument, NULL, 'n'},
+        {"time", required_argument, NULL, 't'},
+        {"time-limit", required_argument, NULL, 'l'},
         {NULL, 0, NULL, 0}
     };
-    char *urifile = NULL, *id = NULL, *hosts = NULL;
-    char uri[1024], nspace[PMIX_MAX_NSLEN + 1];
-    pmix_rank_t rank = 0;
-    pmix_proc_t me;
-    void *tinfo, *dirs;
-    pmix_data_array_t tarray, darray;
-    pmix_info_t *results = NULL;
-    size_t nresults = 0;
+    char *urifile = NULL, *id = NULL, *hosts = NULL, *give = NULL, *limit = NULL;
+    pmix_info_t *results;
+    size_t nresults;
     pmix_status_t rc;
+    void *dirs;
     int c;
 
-    while (-1 != (c = getopt_long(argc, argv, "u:i:n:", opts, NULL))) {
+    while (-1 != (c = getopt_long(argc, argv, "u:i:n:t:l:", opts, NULL))) {
         switch (c) {
         case 'u': urifile = optarg; break;
         case 'i': id = optarg; break;
         case 'n': hosts = optarg; break;
+        case 't': give = optarg; break;
+        case 'l': limit = optarg; break;
         default: usage(argv[0]); return 1;
         }
     }
-    if (NULL == urifile || NULL == id) {
+    if (NULL == urifile || NULL == id || (NULL != give && NULL != limit)) {
         usage(argv[0]);
         return 1;
     }
-
-    snprintf(uri, sizeof(uri), "file:%s", urifile);
-    snprintf(nspace, sizeof(nspace), "alloc_release-%d", (int) getpid());
-    tinfo = PMIx_Info_list_start();
-    PMIx_Info_list_add(tinfo, PMIX_SERVER_URI, uri, PMIX_STRING);
-    PMIx_Info_list_add(tinfo, PMIX_TOOL_NSPACE, nspace, PMIX_STRING);
-    PMIx_Info_list_add(tinfo, PMIX_TOOL_RANK, &rank, PMIX_PROC_RANK);
-    PMIx_Info_list_convert(tinfo, &tarray);
-    PMIx_Info_list_release(tinfo);
-    rc = PMIx_tool_init(&me, (pmix_info_t *) tarray.array, tarray.size);
-    PMIx_Data_array_destruct(&tarray);
-    if (PMIX_SUCCESS != rc) {
-        fprintf(stderr, "could not connect to %s: %s\n", uri, PMIx_Error_string(rc));
+    if (!EXAMPLE_HAVE_TIME_LIMIT && NULL != limit) {
+        fprintf(stderr, "this PMIx does not define PMIX_ALLOC_TIME_LIMIT\n");
+        return 1;
+    }
+    if (0 != example_connect(urifile, "alloc_release")) {
         return 1;
     }
 
+    // [request]
     /* Which allocation - and, to give back only part of it, which of its
-     * nodes */
+     * nodes, or how much of its time */
     dirs = PMIx_Info_list_start();
     PMIx_Info_list_add(dirs, PMIX_ALLOC_ID, id, PMIX_STRING);
     if (NULL != hosts) {
         PMIx_Info_list_add(dirs, PMIX_ALLOC_NODE_LIST, hosts, PMIX_STRING);
     }
-    PMIx_Info_list_convert(dirs, &darray);
-    PMIx_Info_list_release(dirs);
-
-    rc = PMIx_Allocation_request(PMIX_ALLOC_RELEASE, (pmix_info_t *) darray.array, darray.size,
-                                 &results, &nresults);
-    PMIx_Data_array_destruct(&darray);
+    if (NULL != give) {
+        // taken off what the limit has left
+        PMIx_Info_list_add(dirs, PMIX_ALLOC_TIME, give, PMIX_STRING);
+    }
+    if (NULL != limit) {
+        // the limit from now on, counted from now
+        PMIx_Info_list_add(dirs, PMIX_ALLOC_TIME_LIMIT, limit, PMIX_STRING);
+    }
+    rc = example_request(PMIX_ALLOC_RELEASE, dirs, &results, &nresults);
+    // [/request]
     if (NULL != results) {
         PMIX_INFO_FREE(results, nresults);
     }
-    printf("release of %s%s%s: %s\n", id, (NULL == hosts) ? "" : " nodes ",
-           (NULL == hosts) ? "" : hosts, PMIx_Error_string(rc));
+    printf("release of %s: %s\n", id, PMIx_Error_string(rc));
 
     PMIx_tool_finalize();
     return (PMIX_SUCCESS == rc) ? 0 : 1;
