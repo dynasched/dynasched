@@ -439,7 +439,9 @@ static void request_init(int fd, short args, void *cbdata)
 
     case PMIX_ALLOC_RELEASE:
         rc = dsched_release_allocation(req);
-        dsched_reply(req, rc, NULL);
+        if (PMIX_OPERATION_IN_PROGRESS != rc) {
+            dsched_reply(req, rc, NULL);
+        }
         PMIX_RELEASE(req);
         if (PMIX_SUCCESS == rc) {
             // the freed nodes may meet the request at the head of the queue
@@ -480,21 +482,104 @@ pmix_status_t dsched_alloc_fn(const pmix_proc_t *client,
     return PMIX_SUCCESS;
 }
 
+/* The controller reports a session it ran is over, and everything it held
+ * recovered: it is free. Each job that ran in it is reported with its
+ * result. */
+static pmix_status_t session_complete(dsched_req_t *req)
+{
+    dsched_session_t *session = NULL, *s;
+    pmix_data_array_t *darray;
+    pmix_info_t *jinfo;
+    const char *nspace;
+    pmix_status_t jstatus;
+    size_t n, m;
+    int k;
+
+    for (k = 0; NULL == session && k < dsched_globals.sessions.size; k++) {
+        s = (dsched_session_t *) pmix_pointer_array_get_item(&dsched_globals.sessions, k);
+        if (NULL != s && s->on_rte && s->session_id == req->sessionID) {
+            session = s;
+        }
+    }
+    if (NULL == session) {
+        pmix_output_verbose(1, dsched_globals.output,
+                            "%s %s reports session %u complete, which it does not run for us",
+                            PMIX_NAME_PRINT(&dsched_globals.myid), PMIX_NAME_PRINT(&req->requestor),
+                            req->sessionID);
+        return PMIX_ERR_NOT_FOUND;
+    }
+    for (n = 0; n < req->ndata; n++) {
+        if (!PMIX_CHECK_KEY(&req->data[n], PMIX_JOB_INFO_ARRAY) ||
+            PMIX_DATA_ARRAY != req->data[n].value.type ||
+            NULL == (darray = req->data[n].value.data.darray) || PMIX_INFO != darray->type) {
+            continue;
+        }
+        jinfo = (pmix_info_t *) darray->array;
+        nspace = NULL;
+        jstatus = PMIX_SUCCESS;
+        for (m = 0; m < darray->size; m++) {
+            if (PMIX_CHECK_KEY(&jinfo[m], PMIX_NSPACE) && PMIX_STRING == jinfo[m].value.type) {
+                nspace = jinfo[m].value.data.string;
+            } else if (PMIX_CHECK_KEY(&jinfo[m], PMIX_JOB_TERM_STATUS) &&
+                       PMIX_STATUS == jinfo[m].value.type) {
+                jstatus = jinfo[m].value.data.status;
+            }
+        }
+        pmix_output_verbose(2, dsched_globals.output,
+                            "%s session %u ran job %s: %s",
+                            PMIX_NAME_PRINT(&dsched_globals.myid), session->session_id,
+                            (NULL == nspace) ? "(unnamed)" : nspace, PMIx_Error_string(jstatus));
+    }
+    pmix_output_verbose(1, dsched_globals.output,
+                        "%s session %u (%s) is complete - its resources are free",
+                        PMIX_NAME_PRINT(&dsched_globals.myid), session->session_id,
+                        session->alloc_refid);
+    dsched_end_session(session);
+    return PMIX_SUCCESS;
+}
+
 static void session_control(int fd, short args, void *cbdata)
 {
     dsched_req_t *req = (dsched_req_t*)cbdata;
+    pmix_status_t rc = PMIX_ERR_NOT_SUPPORTED;
+    bool complete = false;
+    size_t n;
     DSCHED_HIDE_UNUSED_PARAMS(fd, args);
 
     pmix_output_verbose(2, dsched_globals.pmix_output,
                         "%s scheduler:dsched: session control",
                         PMIX_NAME_PRINT(&dsched_globals.myid));
 
-    // no session control directive is supported yet - say so, rather
-    // than leave the requestor waiting for a reply
+    for (n = 0; n < req->ndata; n++) {
+        if (PMIX_CHECK_KEY(&req->data[n], PMIX_SESSION_COMPLETE)) {
+            complete = PMIx_Value_true(&req->data[n].value);
+        }
+    }
+    /* Only the runtime that ran a session can say it is over. Nothing
+     * else is supported yet - say so, rather than leave the requestor
+     * waiting for a reply */
+    if (complete) {
+        if (dsched_globals.controller_connected &&
+            PMIx_Check_procid(&req->requestor, &dsched_globals.syscontroller)) {
+            rc = session_complete(req);
+        } else {
+            rc = PMIX_ERR_NO_PERMISSIONS;
+        }
+    }
+    if (PMIX_SUCCESS != rc) {
+        pmix_output_verbose(1, dsched_globals.output,
+                            "%s session control from %s on session %u: %s",
+                            PMIX_NAME_PRINT(&dsched_globals.myid), PMIX_NAME_PRINT(&req->requestor),
+                            req->sessionID, PMIx_Error_string(rc));
+    }
     if (NULL != req->cbfunc) {
-        req->cbfunc(PMIX_ERR_NOT_SUPPORTED, NULL, 0, req->cbdata, NULL, NULL);
+        req->cbfunc(rc, NULL, 0, req->cbdata, NULL, NULL);
     }
     PMIX_RELEASE(req);
+    if (PMIX_SUCCESS == rc) {
+        // the freed blocks may meet the request at the head of the queue
+        dsched_schedule_requests();
+    }
 }
 
 pmix_status_t dsched_session_ctrl_fn(const pmix_proc_t *requestor,

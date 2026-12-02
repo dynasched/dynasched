@@ -282,6 +282,7 @@ static void sesscon(dsched_session_t *p)
     p->uid = 0;
     p->gid = 0;
     p->on_rte = false;
+    p->returning = false;
     p->answering = NULL;
     PMIX_CONSTRUCT(&p->nodes, pmix_pointer_array_t);
     pmix_pointer_array_init(&p->nodes, DSCHED_GLOBAL_ARRAY_BLOCK_SIZE,

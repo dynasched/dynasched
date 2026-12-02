@@ -684,10 +684,97 @@ static bool name_matches(const dsched_node_t *node, const char *name)
     return false;
 }
 
+/* Directing the controller to terminate a session someone released
+ * without going through it */
+typedef struct {
+    pmix_object_t super;
+    dsched_event_t ev;
+    dsched_req_t *req;          // retained, answered with the outcome
+    pmix_info_t dir;
+    pmix_status_t status;
+} dsched_term_caddy_t;
+
+static void tmcon(dsched_term_caddy_t *p)
+{
+    p->req = NULL;
+    PMIX_INFO_CONSTRUCT(&p->dir);
+    p->status = PMIX_ERROR;
+}
+static void tmdes(dsched_term_caddy_t *p)
+{
+    if (NULL != p->req) {
+        PMIX_RELEASE(p->req);
+    }
+    PMIX_INFO_DESTRUCT(&p->dir);
+}
+static PMIX_CLASS_INSTANCE(dsched_term_caddy_t, pmix_object_t, tmcon, tmdes);
+
+static void terminated(int sd, short args, void *cbdata)
+{
+    dsched_term_caddy_t *cd = (dsched_term_caddy_t *) cbdata;
+    DSCHED_HIDE_UNUSED_PARAMS(sd, args);
+
+    PMIX_ACQUIRE_OBJECT(cd);
+    dsched_reply(cd->req, cd->status, NULL);
+    PMIX_RELEASE(cd);
+}
+
+static void terminate_cb(pmix_status_t status, pmix_info_t *info, size_t ninfo, void *cbdata,
+                         pmix_release_cbfunc_t release_fn, void *release_cbdata)
+{
+    dsched_term_caddy_t *cd = (dsched_term_caddy_t *) cbdata;
+    DSCHED_HIDE_UNUSED_PARAMS(info, ninfo);
+
+    cd->status = status;
+    if (NULL != release_fn) {
+        release_fn(release_cbdata);
+    }
+    DSCHED_THREADSHIFT(cd, dsched_globals.evbase, terminated);
+}
+
+/* A session the controller runs is released whole. If the release came
+ * through the controller, the controller acts on our answer; otherwise
+ * it is directed to terminate the session. Either way the session's
+ * blocks stay held until the controller reports it complete: only what
+ * the runtime has given back is free. Answers req itself, and returns
+ * PMIX_OPERATION_IN_PROGRESS when it will do so later. */
+static pmix_status_t return_session(dsched_session_t *session, dsched_req_t *req)
+{
+    dsched_term_caddy_t *cd;
+    bool yes = true;
+    pmix_status_t rc;
+
+    session->returning = true;
+    if (PMIx_Check_procid(&req->client, &dsched_globals.syscontroller)) {
+        pmix_output_verbose(1, dsched_globals.output,
+                            "%s released %s - held until %s gives it back",
+                            PMIX_NAME_PRINT(&dsched_globals.myid), session->alloc_refid,
+                            PMIX_NAME_PRINT(&dsched_globals.syscontroller));
+        return PMIX_SUCCESS;
+    }
+    cd = PMIX_NEW(dsched_term_caddy_t);
+    PMIX_RETAIN(req);
+    cd->req = req;
+    PMIx_Info_load(&cd->dir, PMIX_SESSION_TERMINATE, &yes, PMIX_BOOL);
+    rc = PMIx_Session_control(session->session_id, &cd->dir, 1, terminate_cb, cd);
+    if (PMIX_SUCCESS != rc) {
+        session->returning = false;
+        PMIX_RELEASE(cd);
+        return rc;
+    }
+    pmix_output_verbose(1, dsched_globals.output,
+                        "%s released %s - directed %s to terminate it",
+                        PMIX_NAME_PRINT(&dsched_globals.myid), session->alloc_refid,
+                        PMIX_NAME_PRINT(&dsched_globals.syscontroller));
+    return PMIX_OPERATION_IN_PROGRESS;
+}
+
 /* Release an allocation, or some of its nodes: the request names it by
  * PMIX_ALLOC_ID or PMIX_SESSION_ID, and names the nodes to release with
  * PMIX_ALLOC_NODE_LIST, else all of them. Only root and the user who
- * was granted the allocation may release it. */
+ * was granted the allocation may release it. A session the controller
+ * runs is freed only when the controller gives it back, and then whole;
+ * PMIX_OPERATION_IN_PROGRESS means the request will be answered later. */
 pmix_status_t dsched_release_allocation(dsched_req_t *req)
 {
     dsched_session_t *session = NULL, *s;
@@ -715,6 +802,17 @@ pmix_status_t dsched_release_allocation(dsched_req_t *req)
     }
     if (!req->have_uid || (0 != req->uid && req->uid != session->uid)) {
         return PMIX_ERR_NO_PERMISSIONS;
+    }
+    if (NULL != session->answering) {
+        // not instantiated yet - there is nothing to release
+        return PMIX_ERR_NOT_FOUND;
+    }
+    if (session->returning) {
+        // released already, and on its way back
+        return PMIX_SUCCESS;
+    }
+    if (session->on_rte && NULL == req->nodes_wanted) {
+        return return_session(session, req);
     }
 
     /* every node named must be in the allocation - check them all before
