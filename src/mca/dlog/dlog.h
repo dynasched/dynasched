@@ -25,19 +25,10 @@
  */
 /** @file:
  *
- * The DSCHED Error and Recovery Manager (SchEd)
+ * The DynaSched log framework.
  *
- * This framework is the logically central clearing house for process/daemon
- * state updates. In particular when a process fails and another process detects
- * it, then that information is reported through this framework. This framework
- * then (depending on the active component) decides how to handle the failure.
- *
- * For example, if a process fails this may activate an automatic recovery
- * of the process from a previous checkpoint, or initial state. Conversely,
- * the active component could decide not to continue the job, and request that
- * it be terminated. The error and recovery policy is determined by individual
- * components within this framework.
- *
+ * A component delivers log entries handed to it to wherever it sends
+ * them.
  */
 
 #ifndef DSCHED_MCA_LOG_H

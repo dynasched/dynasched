@@ -350,8 +350,8 @@ typedef struct {
 } dsched_req_item_t;
 DSCHED_EXPORT PMIX_CLASS_DECLARATION(dsched_req_item_t);
 
-/* One node as a scheduling round sees it. The round's schedulers run
- * on their own threads, so they read this copy and never the node's
+/* One node as a scheduling round sees it. The round's scheduler may run
+ * on its own thread, so it reads this copy and never the node's
  * own state, which only dsched_globals.evbase reads and writes. */
 typedef struct {
     dsched_node_t *node;    // retained; only its name and aliases are read

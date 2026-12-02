@@ -25,19 +25,10 @@
  */
 /** @file:
  *
- * The DSCHED Error and Recovery Manager (SchEd)
+ * The DynaSched metric framework.
  *
- * This framework is the metricically central clearing house for process/daemon
- * state updates. In particular when a process fails and another process detects
- * it, then that information is reported through this framework. This framework
- * then (depending on the active component) decides how to handle the failure.
- *
- * For example, if a process fails this may activate an automatic recovery
- * of the process from a previous checkpoint, or initial state. Conversely,
- * the active component could decide not to continue the job, and request that
- * it be terminated. The error and recovery policy is determined by individual
- * components within this framework.
- *
+ * A component computes a metric from data handed to it - energy, say -
+ * for the scheduler and the record to use.
  */
 
 #ifndef DSCHED_MCA_METRIC_H

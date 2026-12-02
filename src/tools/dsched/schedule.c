@@ -11,9 +11,9 @@
  * Scheduling rounds, and what they grant.
  *
  * Allocation requests wait on dsched_globals.pending, oldest first. A
- * round hands the schedulers a snapshot of the pool, its resource blocks
- * and that queue; they propose, the meta component chooses one proposal,
- * and the round applies it here. A refusal answers the requester with the
+ * round hands the selected scheduler a snapshot of the pool, its
+ * resource blocks and that queue; it proposes, and the round applies the
+ * proposal here. A refusal answers the requester with the
  * reason. A grant takes the blocks, and is carried out by the runtime that
  * is to run the session: with a system controller attached, dsched directs
  * it to instantiate the session (PMIx_Session_control), and answers the
