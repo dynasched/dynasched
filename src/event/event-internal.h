@@ -71,7 +71,7 @@ DSCHED_EXPORT dsched_event_t *dsched_event_alloc(void);
 
 #define dsched_event_reinit(b) event_reinit((b))
 
-#define dsched_event_base_init_common_timeout (b, t) event_base_init_common_timeout((b), (t))
+#define dsched_event_base_init_common_timeout(b, t) event_base_init_common_timeout((b), (t))
 
 /* thread support APIs */
 #define dsched_event_use_threads() evthread_use_pthreads()
