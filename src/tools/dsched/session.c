@@ -290,7 +290,7 @@ static void request_init(int fd, short args, void *cbdata)
             not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_PREEMPTIBLE)) {
-            req->preemptible = PMIx_Value_true(&req->data[n].value);
+            req->preemptible = (PMIX_BOOL_TRUE == PMIx_Value_true(&req->data[n].value));
             not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_LEND)) {
@@ -302,15 +302,15 @@ static void request_init(int fd, short args, void *cbdata)
             not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_WAIT_ALL_NODES)) {
-            req->waitall = PMIx_Value_true(&req->data[n].value);
+            req->waitall = (PMIX_BOOL_TRUE == PMIx_Value_true(&req->data[n].value));
             not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_SHARE)) {
-            req->share = PMIx_Value_true(&req->data[n].value);
+            req->share = (PMIX_BOOL_TRUE == PMIx_Value_true(&req->data[n].value));
             not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_NOSHELL)) {
-            req->noshell = PMIx_Value_true(&req->data[n].value);
+            req->noshell = (PMIX_BOOL_TRUE == PMIx_Value_true(&req->data[n].value));
             not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_DEPENDENCY)) {
@@ -552,7 +552,7 @@ static void session_control(int fd, short args, void *cbdata)
 
     for (n = 0; n < req->ndata; n++) {
         if (PMIX_CHECK_KEY(&req->data[n], PMIX_SESSION_COMPLETE)) {
-            complete = PMIx_Value_true(&req->data[n].value);
+            complete = (PMIX_BOOL_TRUE == PMIx_Value_true(&req->data[n].value));
         }
     }
     /* Only the runtime that ran a session can say it is over. Nothing
