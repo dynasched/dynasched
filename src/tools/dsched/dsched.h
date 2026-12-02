@@ -81,6 +81,8 @@ extern void dsched_blocks_drop_session(uint32_t sessionID);
 extern char *dsched_new_alloc_id(void);
 /* A session is over: what it holds is free, its users' blocks go */
 extern void dsched_end_session(dsched_session_t *session);
+/* The runtime running a session has given back these of its nodes */
+extern void dsched_session_returned(dsched_session_t *session, char **nodes);
 extern pmix_status_t dsched_blocks_query(const char *key, const pmix_query_t *q,
                                          const pmix_proc_t *requestor, void *results);
 

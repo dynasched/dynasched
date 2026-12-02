@@ -684,6 +684,68 @@ static bool name_matches(const dsched_node_t *node, const char *name)
     return false;
 }
 
+/* A session lets go of one of its nodes - the one at index n of its nodes
+ * - and of everything it holds there */
+static void drop_node(dsched_session_t *session, int n)
+{
+    dsched_node_t *node;
+    dsched_block_t *b;
+    int m;
+
+    node = (dsched_node_t *) pmix_pointer_array_get_item(&session->nodes, n);
+    if (NULL == node) {
+        return;
+    }
+    pmix_output_verbose(2, dsched_globals.output,
+                        "%s released %s from %s",
+                        PMIX_NAME_PRINT(&dsched_globals.myid), node->name,
+                        session->alloc_refid);
+    for (m = 0; m < session->blocks.size; m++) {
+        b = (dsched_block_t *) pmix_pointer_array_get_item(&session->blocks, m);
+        if (NULL != b && node == b->node) {
+            let_go(b, session);
+            pmix_pointer_array_set_item(&session->blocks, m, NULL);
+            PMIX_RELEASE(b);
+        }
+    }
+    pmix_pointer_array_set_item(&session->nodes, n, NULL);
+    PMIX_RELEASE(node);
+}
+
+/* The index of a session's node by one of its names, or -1 */
+static int find_node(dsched_session_t *session, const char *given)
+{
+    dsched_node_t *node;
+    const char *name;
+    int n;
+
+    name = dsched_check_host_is_local(given) ? dsched_globals.hostname : given;
+    for (n = 0; n < session->nodes.size; n++) {
+        node = (dsched_node_t *) pmix_pointer_array_get_item(&session->nodes, n);
+        if (NULL != node && name_matches(node, name)) {
+            return n;
+        }
+    }
+    return -1;
+}
+
+void dsched_session_returned(dsched_session_t *session, char **nodes)
+{
+    int m, n;
+
+    for (m = 0; NULL != nodes && NULL != nodes[m]; m++) {
+        n = find_node(session, nodes[m]);
+        if (0 > n) {
+            pmix_output_verbose(1, dsched_globals.output,
+                                "%s %s returned from session %u is not one of its nodes",
+                                PMIX_NAME_PRINT(&dsched_globals.myid), nodes[m],
+                                session->session_id);
+            continue;
+        }
+        drop_node(session, n);
+    }
+}
+
 /* Directing the controller to terminate a session someone released
  * without going through it */
 typedef struct {
@@ -778,9 +840,6 @@ static pmix_status_t return_session(dsched_session_t *session, dsched_req_t *req
 pmix_status_t dsched_release_allocation(dsched_req_t *req)
 {
     dsched_session_t *session = NULL, *s;
-    dsched_block_t *b;
-    dsched_node_t *node;
-    const char *name;
     int n, m, nleft;
 
     for (n = 0; NULL == session && n < dsched_globals.sessions.size; n++) {
@@ -818,53 +877,47 @@ pmix_status_t dsched_release_allocation(dsched_req_t *req)
     /* every node named must be in the allocation - check them all before
      * releasing any */
     for (m = 0; NULL != req->nodes_wanted && NULL != req->nodes_wanted[m]; m++) {
-        name = dsched_check_host_is_local(req->nodes_wanted[m]) ? dsched_globals.hostname
-                                                                : req->nodes_wanted[m];
-        for (n = 0; n < session->nodes.size; n++) {
-            node = (dsched_node_t *) pmix_pointer_array_get_item(&session->nodes, n);
-            if (NULL != node && name_matches(node, name)) {
-                break;
-            }
-        }
-        if (n == session->nodes.size) {
+        if (0 > find_node(session, req->nodes_wanted[m])) {
             return PMIX_ERR_BAD_PARAM;
         }
     }
 
+#if defined(PMIX_SESSION_RETURNED)
+    /* Some of the nodes of a session the controller runs. They are free
+     * once the controller reports them returned (PMIX_SESSION_RETURNED),
+     * after it has acted on our answer. Nothing can yet direct it to
+     * release part of a session, so a release made any other way is not
+     * one it would hear of. */
+    if (session->on_rte) {
+        if (!PMIx_Check_procid(&req->client, &dsched_globals.syscontroller)) {
+            return PMIX_ERR_NOT_SUPPORTED;
+        }
+        pmix_output_verbose(1, dsched_globals.output,
+                            "%s released %d of the nodes of %s - held until %s gives them back",
+                            PMIX_NAME_PRINT(&dsched_globals.myid),
+                            (int) PMIx_Argv_count(req->nodes_wanted), session->alloc_refid,
+                            PMIX_NAME_PRINT(&dsched_globals.syscontroller));
+        return PMIX_SUCCESS;
+    }
+#endif
+
+    if (NULL == req->nodes_wanted) {
+        for (n = 0; n < session->nodes.size; n++) {
+            drop_node(session, n);
+        }
+    } else {
+        for (m = 0; NULL != req->nodes_wanted[m]; m++) {
+            n = find_node(session, req->nodes_wanted[m]);
+            if (0 <= n) {
+                drop_node(session, n);
+            }
+        }
+    }
     nleft = 0;
     for (n = 0; n < session->nodes.size; n++) {
-        node = (dsched_node_t *) pmix_pointer_array_get_item(&session->nodes, n);
-        if (NULL == node) {
-            continue;
+        if (NULL != pmix_pointer_array_get_item(&session->nodes, n)) {
+            ++nleft;
         }
-        if (NULL != req->nodes_wanted) {
-            for (m = 0; NULL != req->nodes_wanted[m]; m++) {
-                name = dsched_check_host_is_local(req->nodes_wanted[m]) ? dsched_globals.hostname
-                                                                        : req->nodes_wanted[m];
-                if (name_matches(node, name)) {
-                    break;
-                }
-            }
-            if (NULL == req->nodes_wanted[m]) {
-                ++nleft;
-                continue;
-            }
-        }
-        pmix_output_verbose(2, dsched_globals.output,
-                            "%s released %s from %s",
-                            PMIX_NAME_PRINT(&dsched_globals.myid), node->name,
-                            session->alloc_refid);
-        /* everything the session holds on the node goes */
-        for (m = 0; m < session->blocks.size; m++) {
-            b = (dsched_block_t *) pmix_pointer_array_get_item(&session->blocks, m);
-            if (NULL != b && node == b->node) {
-                let_go(b, session);
-                pmix_pointer_array_set_item(&session->blocks, m, NULL);
-                PMIX_RELEASE(b);
-            }
-        }
-        pmix_pointer_array_set_item(&session->nodes, n, NULL);
-        PMIX_RELEASE(node);
     }
     pmix_output_verbose(1, dsched_globals.output,
                         "%s released %s%s",
