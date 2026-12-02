@@ -314,8 +314,8 @@ void *dsched_grant_info(dsched_session_t *session, dsched_req_t *req)
     return grant_info_of(session, req, &session->nodes, &session->blocks, session->user_refid);
 }
 
-/* A session's time limit now starts: the runtime counts it from when it
- * applies it, an extension's included */
+/* A granted session's time limit starts: the runtime counts it from when
+ * it makes the session */
 static void start_limit(dsched_session_t *session, const dsched_req_t *req)
 {
     if (NULL == req || 0 > req->timelimit) {
@@ -323,9 +323,29 @@ static void start_limit(dsched_session_t *session, const dsched_req_t *req)
     }
     session->ends = time(NULL) + (time_t) req->timelimit;
     pmix_output_verbose(2, dsched_globals.output,
-                        "%s %s may run for %ld more seconds",
+                        "%s %s may run for %ld seconds",
                         PMIX_NAME_PRINT(&dsched_globals.myid), session->alloc_refid,
                         req->timelimit);
+}
+
+/* An extension's time is added to what the session's limit has left. A
+ * session with no limit has no end to move, and keeps none */
+static void extend_limit(dsched_session_t *session, const dsched_req_t *req)
+{
+    time_t now;
+
+    if (NULL == req || 0 > req->timelimit || 0 == session->ends) {
+        return;
+    }
+    now = time(NULL);
+    if (session->ends < now) {
+        session->ends = now;
+    }
+    session->ends += (time_t) req->timelimit;
+    pmix_output_verbose(2, dsched_globals.output,
+                        "%s %s may run for %ld more seconds, %ld in all from now",
+                        PMIX_NAME_PRINT(&dsched_globals.myid), session->alloc_refid,
+                        req->timelimit, (long) (session->ends - now));
 }
 
 /* Directing the controller to instantiate a granted session */
@@ -622,7 +642,7 @@ static void extended(int sd, short args, void *cbdata)
 
     PMIX_ACQUIRE_OBJECT(cd);
     if (PMIX_SUCCESS == cd->status) {
-        start_limit(cd->session, cd->req);
+        extend_limit(cd->session, cd->req);
         pmix_output_verbose(1, dsched_globals.output,
                             "%s session %u (%s) extended by %s",
                             PMIX_NAME_PRINT(&dsched_globals.myid), cd->session->session_id,
@@ -740,7 +760,7 @@ static void apply_extension(dsched_ext_caddy_t *cd)
         dsched_schedule_requests();
         return;
     }
-    start_limit(cd->session, cd->req);
+    extend_limit(cd->session, cd->req);
     answer_extension(cd, PMIX_SUCCESS);
     PMIX_RELEASE(cd);
 }

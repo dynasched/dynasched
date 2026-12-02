@@ -218,7 +218,8 @@ it has. The answer describes only what the extension added, and
 ``ras/pmix`` checks that the controller now holds it in that session.
 A grant or an extension carries the time the request asked for
 (``PMIX_ALLOC_TIME``), and the runtime enforces it: at the limit it ends
-the session, which comes back as any other ending does.
+the session, which comes back as any other ending does. An extension's
+time is added to what the limit has left.
 
 What was granted is described node by node in
 ``PMIX_ALLOC_NODE_RESOURCES``, in both the directive and the answer:
