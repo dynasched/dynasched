@@ -412,6 +412,8 @@ static void req_con(dsched_req_t *p)
     p->memsize = 0.0;
     p->time = NULL;
     p->timelimit = -1;
+    p->tlimit = NULL;
+    p->timeset = -1;
     p->queue = NULL;
     p->preemptible = false;
     p->lend = NULL;
@@ -486,6 +488,7 @@ static void req_des(dsched_req_t *p)
     PMIx_Argv_free(p->nodes_excluded);
     free(p->rblock);
     free(p->grant_id);
+    free(p->tlimit);
     if (NULL != p->target) {
         PMIX_RELEASE(p->target);
     }
