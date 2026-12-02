@@ -99,6 +99,7 @@ docs/security.rst
 src/tools/dsched/dsched
 test/unit/test_blocks
 test/unit/test_time
+test/unit/test_state
 src/tools/dsched_info/dsched-info
 src/tools/dsterm/dsterm
 

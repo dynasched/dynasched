@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "src/mca/dsched/base/base.h"
+#include "src/runtime/dsched_state.h"
 
 /* Select the one scheduler a DynaSched runs: the highest-priority
  * component that offers a module. Several may be built and installed - the
@@ -91,10 +92,23 @@ pmix_status_t dsched_dsched_base_select(void)
         pmix_output(0, "dsched: no scheduler component is available");
         return PMIX_ERR_NOT_FOUND;
     }
-    /* only the one that decides is started */
+    /* only the one that decides is started - and it must have given the
+     * cycle somewhere to go once its view is built, and asked for
+     * something to start a cycle */
     if (NULL != best->init && PMIX_SUCCESS != best->init()) {
         pmix_output(0, "dsched: scheduler component %s failed to start",
                     best_component->pmix_mca_component_name);
+        return PMIX_ERROR;
+    }
+    if (DSCHED_STATE_COMPONENT_MIN > best->entry ||
+        !dsched_state_registered(DSCHED_MACHINE_CYCLE, best->entry) ||
+        0 == best->triggers) {
+        pmix_output(0, "dsched: scheduler component %s registered no first state, "
+                       "or nothing to start a cycle",
+                    best_component->pmix_mca_component_name);
+        if (NULL != best->finalize) {
+            best->finalize();
+        }
         return PMIX_ERROR;
     }
     active = PMIX_NEW(dsched_sched_base_active_module_t);

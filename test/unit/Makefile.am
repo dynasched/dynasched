@@ -17,11 +17,12 @@ LDADD = \
     $(dsched_hwloc_LIBS) \
     $(dsched_pmix_LIBS)
 
-check_PROGRAMS = test_blocks test_time
+check_PROGRAMS = test_blocks test_time test_state
 TESTS = $(check_PROGRAMS)
 
 test_blocks_SOURCES = test_blocks.c
 test_time_SOURCES = test_time.c
+test_state_SOURCES = test_state.c
 
 EXTRA_DIST = \
     topologies/README.md \

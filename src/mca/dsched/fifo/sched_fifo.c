@@ -32,22 +32,24 @@
 
 #include "src/runtime/dsched_progress_threads.h"
 #include "src/runtime/dsched_blocks.h"
+#include "src/runtime/dsched_state.h"
 #include "src/mca/dsched/base/base.h"
 #include "src/mca/dsched/dsched.h"
 
 #include "sched_fifo.h"
 
+/* fifo's one state: propose */
+#define DSCHED_FIFO_STATE_PROPOSE DSCHED_STATE_COMPONENT_MIN
+
 static int init(void);
 static int finalize(void);
-static pmix_status_t fifo_schedule(dsched_shift_caddy_t *cd);
+static void propose_state(dsched_state_caddy_t *cd);
 
-/******************
- * dvm module
- ******************/
 dsched_dsched_module_t dsched_sched_fifo_module = {
     .init = init,
     .finalize = finalize,
-    .schedule = fifo_schedule
+    .entry = DSCHED_FIFO_STATE_PROPOSE,
+    .triggers = DSCHED_TRIGGER_EVENTS
 };
 
 // local variables
@@ -55,8 +57,19 @@ static dsched_event_base_t *evbase;
 
 static int init(void)
 {
-    // setup our component progress thread
+    pmix_status_t rc;
+
+    // decide on our own progress thread, which reads only the cycle's view
     evbase = dsched_progress_thread_init("dsched-fifo");
+    if (NULL == evbase) {
+        return DSCHED_ERROR;
+    }
+    rc = dsched_state_add(DSCHED_MACHINE_CYCLE, DSCHED_FIFO_STATE_PROPOSE, "FIFO PROPOSE",
+                          propose_state, evbase);
+    if (PMIX_SUCCESS != rc) {
+        dsched_progress_thread_finalize("dsched-fifo");
+        return DSCHED_ERROR;
+    }
     return DSCHED_SUCCESS;
 }
 
@@ -98,10 +111,11 @@ static int finalize(void)
  * A request that could not be met even with every block free never will
  * be, and is refused rather than left to block the queue.
  *
- * This runs on the component's own thread, and reads only the round's
- * snapshot: the pool and its blocks as they were when the round began,
- * and the queue - and, to fit a requester's blocks, which units each
- * block holds, which does not change once the pool is built.
+ * This is fifo's one state in the cycle machine, run on the component's
+ * own thread. It reads only the cycle's view: the pool and its blocks
+ * as they were when the view was built, and the queue - and, to fit a
+ * requester's blocks, which units each block holds, which does not
+ * change once the pool is built.
  */
 
 /* the name a host is known by in the pool: our own host by our own name */
@@ -177,7 +191,7 @@ static pmix_status_t usable(dsched_req_t *req, dsched_meta_t *mt, bool *ok, int 
     return PMIX_SUCCESS;
 }
 
-/* Choose blocks for req from the round's - from the free ones if
+/* Choose blocks for req from the view's - from the free ones if
  * onlyfree, else as if every block were free. picks (sized for every
  * block) receives their indices in mt->blocks. Returns PMIX_ERR_NOT_FOUND
  * for a request naming a host the pool does not have, and
@@ -311,7 +325,7 @@ static pmix_status_t choose(dsched_req_t *req, dsched_meta_t *mt, bool onlyfree,
     return PMIX_SUCCESS;
 }
 
-/* the proposal for the round: grant the oldest request, refuse it, or
+/* the proposal for the cycle: grant the oldest request, refuse it, or
  * nothing at all - it must wait */
 static dsched_alloc_t *propose(dsched_meta_t *mt)
 {
@@ -356,22 +370,9 @@ static dsched_alloc_t *propose(dsched_meta_t *mt)
     return alloc;
 }
 
-static void sched(int sd, short args, void *cbdata)
+/* Propose, on our own thread, and hand the cycle back to the core */
+static void propose_state(dsched_state_caddy_t *cd)
 {
-    dsched_shift_caddy_t *cd = (dsched_shift_caddy_t*)cbdata;
-    DSCHED_HIDE_UNUSED_PARAMS(sd, args);
-
-    PMIX_ACQUIRE_OBJECT(cd);
-
-    cd->alloc = propose(cd->mt);
-
-    // return result to the base frame
-    DSCHED_THREADSHIFT(cd, dsched_globals.evbase, dsched_sched_base_cbfunc);
-}
-
-static pmix_status_t fifo_schedule(dsched_shift_caddy_t *cd)
-{
-    // decide on our own thread, which reads only the round's snapshot
-    DSCHED_THREADSHIFT(cd, evbase, sched);
-    return PMIX_OPERATION_IN_PROGRESS;
+    cd->cycle->alloc = propose(cd->cycle);
+    DSCHED_ACTIVATE_CYCLE_STATE(cd->cycle, DSCHED_CYCLE_STATE_PROPOSED);
 }

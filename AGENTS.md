@@ -35,7 +35,8 @@ Repository: https://github.com/dynasched/dynasched
 - **component**: A plugin implementing a framework interface
 - **module**: The active component instance after MCA selection
 - **session**: A resource allocation session tracking nodes assigned to a user request (`dsched_session_t`)
-- **round**: One scheduling round (`dsched_meta_t`, a name left from the meta-scheduler it once passed through): a snapshot of the pool and the pending requests, handed to the selected scheduler, and the proposal it returns
+- **state machine**: Every step `dsched` takes with a request, a session or a scheduling cycle is a state in one of three machines (`src/runtime/dsched_state.h`), entered by activating it on the object
+- **cycle**: One pass of the scheduler through the cycle machine (`dsched_meta_t`, a name left from the meta-scheduler it once passed through): a view of the pool and the pending requests, handed to the selected scheduler's states, and the proposal it returns
 - **caddy**: A heap-allocated callback object used to carry context across thread-shift boundaries (`dsched_shift_caddy_t`)
 - **evbase**: An event base (`dsched_event_base_t`) wrapping a libevent `event_base` used for async dispatch
 - **PMIX_NEW / PMIX_RELEASE**: PMIx object lifecycle macros (reference-counted allocation and release)
@@ -214,7 +215,18 @@ Functions that can fail return `int`. Check every return value. Use `DSCHED_SUCC
 
 DynaSched is event-driven. The main progress thread runs a libevent loop. Do not block on the progress thread. Schedule deferred work using `DSCHED_THREADSHIFT`.
 
-The `fifo` scheduler component demonstrates the pattern: work is dispatched to a dedicated per-component event base (`dsched_progress_thread_init`) and results are shifted back to the main event base (`dsched_globals.evbase`) via `DSCHED_THREADSHIFT`.
+The `fifo` scheduler component demonstrates the pattern: its one state runs on a dedicated per-component event base (`dsched_progress_thread_init`), and hands the cycle back to the main event base (`dsched_globals.evbase`) by activating the core's `PROPOSED` state.
+
+### State Machines
+
+`dsched`'s work is three state machines, in `src/runtime/dsched_state.h`: a **request** (`RECEIVED` → `VALIDATED` → `QUEUED` → `DECIDED` → `APPLIED` → `ANSWERED`, or `REFUSED`/`CANCELLED`), a **session** (`GRANTED` → `ACTIVE` ⇄ `CHANGING` → `RETURNING` → `ENDED`) and a scheduling **cycle** (`TRIGGERED` → `VIEW` → the scheduler's states → `PROPOSED` → `COMMITTED` → `DONE`). Move an object on with `DSCHED_ACTIVATE_REQ_STATE`, `DSCHED_ACTIVATE_SSN_STATE` or `DSCHED_ACTIVATE_CYCLE_STATE`; the object is retained and posted to the event base the state was registered on, where its handler runs, then any observers.
+
+- **The core's states are fixed.** `dsched_register_states()` registers them at startup, before a scheduler is selected, and a state can be registered only once, so no component can replace one. Their handlers run on `dsched_globals.evbase`.
+- **A scheduler adds its own states** to the cycle machine in `init()`, numbered from `DSCHED_STATE_COMPONENT_MIN`, with `dsched_state_add()`. It names the first in its module's `entry`, and what may start a cycle in `triggers` (`DSCHED_TRIGGER_*`). Its states read only the cycle's view, so they may run on its own thread; its last state enters `DSCHED_CYCLE_STATE_PROPOSED`.
+- **Observers** (`dsched_state_observe()`) watch a state without changing it: they run straight after its handler, on the same event base, and must not activate states.
+- **Register states only while `dsched` starts.** The registry is read without a lock, which is what lets a PMIx upcall activate `RECEIVED` from the PMIx thread.
+- **Do not start a cycle directly.** Call `dsched_cycle_trigger()` with the reason, and the core starts one if the scheduler asked for it and none is running.
+- `--dmca dsched_state_verbose 1` logs every activation with its object and the time.
 
 ### GOLDEN RULE: Thread-Shift Every PMIx Upcall Before Touching DynaSched State
 
@@ -247,14 +259,15 @@ A **caddy** (`dsched_shift_caddy_t`) carries request context across thread-shift
 3. Call `DSCHED_THREADSHIFT(cd, evbase, handler_fn)`
 4. The target event base fires `handler_fn` on the correct thread
 
-Required caddy fields:
+Its fields:
 
 | Field | Type | Purpose |
 |-------|------|---------|
 | `ev` | `dsched_event_t` | Libevent handle — must be named `ev` |
-| `mt` | `dsched_meta_t *` | The round being scheduled |
-| `alloc` | `dsched_alloc_t *` | Allocation result being built |
-| `evcbfunc` | `dsched_event_cbfunc_fn_t` | Callback when scheduling completes |
+| `req` | `dsched_req_t *` | The request the shifted work is for, if any |
+| `infocbfunc` | `pmix_info_cbfunc_t` | The PMIx callback to answer through, if any |
+
+A state activation does its own thread-shift with its own caddy (`dsched_state_caddy_t`); don't build a shift caddy to move a request, session or cycle between states.
 
 Never allocate caddies on the stack; they must outlive the creating stack frame.
 

@@ -103,6 +103,8 @@ typedef struct dsched_session_s {
     // when its time limit runs out, or 0 if it has none. The runtime
     // enforces the limit; this is what we expect of it
     time_t ends;
+    // the state it last entered (DSCHED_SSN_STATE_*, dsched_state.h)
+    int state;
 } dsched_session_t;
 DSCHED_EXPORT PMIX_CLASS_DECLARATION(dsched_session_t);
 
@@ -229,7 +231,7 @@ typedef struct dsched_node_s {
 } dsched_node_t;
 DSCHED_EXPORT PMIX_CLASS_DECLARATION(dsched_node_t);
 
-/* A scheduler's proposal for one scheduling round: grant a pending
+/* A scheduler's proposal for one scheduling cycle: grant a pending
  * request these blocks (status PMIX_SUCCESS), or refuse it (any other
  * status - the request cannot be met even with every node free). A
  * scheduler that would neither grant nor refuse proposes nothing. */
@@ -260,8 +262,13 @@ typedef struct dsched_req_s {
     pmix_proc_t requestor;
     pmix_proc_t client;
     pmix_alloc_directive_t directive;
+    // the state it last entered (DSCHED_REQ_STATE_*, dsched_state.h)
+    int state;
     // whether it is on dsched_globals.pending
     bool pending;
+    // its requester did not wait for the decision (PMIX_ALLOC_NOT_WAITING):
+    // it was answered at once
+    bool notwaiting;
     // whether the data is a local copy
     bool copy;
     // original info keys
@@ -350,7 +357,7 @@ typedef struct {
 } dsched_req_item_t;
 DSCHED_EXPORT PMIX_CLASS_DECLARATION(dsched_req_item_t);
 
-/* One node as a scheduling round sees it. The round's scheduler may run
+/* One node as a scheduling cycle sees it. The cycle's scheduler may run
  * on its own thread, so it reads this copy and never the node's
  * own state, which only dsched_globals.evbase reads and writes. */
 typedef struct {
@@ -359,28 +366,34 @@ typedef struct {
     bool free;
 } dsched_node_snap_t;
 
-/* One block as a scheduling round sees it, by the same rule */
+/* One block as a scheduling cycle sees it, by the same rule */
 typedef struct {
     dsched_block_t *block;  // retained; only its definition and ncpus are read
-    int node;               // its node, as an index into the round's pool
+    int node;               // its node, as an index into the cycle's pool
     bool whole;             // the block that is the whole node
     bool mau;               // a block of the minimum allocatable unit
     bool free;
 } dsched_block_snap_t;
 
-/* One scheduling round. Rounds run one at a time: the selected scheduler
- * is handed a snapshot of the pool and of the pending requests, in queue
- * order, and proposes; and the base applies the proposal on
- * dsched_globals.evbase. */
-struct dsched_meta_s;
-typedef void (*dsched_meta_cbfunc_t)(struct dsched_meta_s *mt);
+/* One scheduling cycle, as it moves through the cycle machine
+ * (dsched_state.h). Cycles run one at a time: the core builds the view -
+ * a snapshot of the pool and of the pending requests, in queue order -
+ * the selected scheduler's states propose from it, and the core applies
+ * the proposal on dsched_globals.evbase. */
 typedef struct dsched_meta_s {
     pmix_object_t super;
-    dsched_event_t ev;
-    // called on dsched_globals.evbase once the scheduler has answered;
-    // it owns the round from then on, and releases it
-    dsched_meta_cbfunc_t cbfunc;
-    // the pool, as the round sees it
+    // its number, counting from 1
+    uint32_t id;
+    // the state it last entered (DSCHED_CYCLE_STATE_* or the scheduler's)
+    int state;
+    // what started it (DSCHED_TRIGGER_*, dsched.h)
+    uint32_t trigger;
+    // it decided something, so the next request may now be decided too
+    bool decided;
+    // what it proposed no longer applied - the view was out of date - so
+    // it is run again
+    bool stale;
+    // the pool, as the cycle sees it
     dsched_node_snap_t *pool;
     int npool;
     // and its blocks, node by node in pool order
@@ -414,9 +427,6 @@ typedef struct {
     pmix_query_t *queries;
     size_t nqueries;
     dsched_req_t *req;
-    dsched_meta_t *mt;
-    dsched_alloc_t *alloc;
-    dsched_event_cbfunc_fn_t evcbfunc;
     pmix_info_cbfunc_t infocbfunc;
     pmix_tool_connection_cbfunc_t toolcbfunc;
 } dsched_shift_caddy_t;
@@ -447,9 +457,14 @@ typedef struct {
     bool blocks_span_packages;
     // allocation requests waiting to be granted, oldest first
     pmix_list_t pending;
-    // a scheduling round is running, and another is wanted after it
-    bool round_active;
-    bool round_again;
+    // a scheduling cycle is running, and what has happened since it began
+    // that its scheduler wants another cycle for (DSCHED_TRIGGER_*)
+    bool cycle_active;
+    uint32_t cycle_again;
+    uint32_t next_cycle_id;
+    // dsched_state_verbose, and the output the state log goes to
+    int state_verbose;
+    int state_output;
     // the next session and allocation numbers to assign
     uint32_t next_session_id;
     uint32_t next_alloc_id;

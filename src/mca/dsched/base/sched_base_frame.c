@@ -96,55 +96,6 @@ DSCHED_MCA_BASE_FRAMEWORK_DECLARE(dsched, "DynaSched scheduler plugins", NULL, d
                                   dsched_dsched_base_close, dsched_mca_dsched_base_static_components,
                                   PMIX_MCA_BASE_FRAMEWORK_FLAG_DEFAULT);
 
-/* The selected scheduler has answered for the round, with a proposal in
- * cd->alloc or none. Runs on dsched_globals.evbase. */
-void dsched_sched_base_cbfunc(int sd, short args, void *cbdata)
-{
-    dsched_shift_caddy_t *cd = (dsched_shift_caddy_t *) cbdata;
-    dsched_meta_t *mt = cd->mt;
-    DSCHED_HIDE_UNUSED_PARAMS(sd, args);
-
-    PMIX_ACQUIRE_OBJECT(cd);
-
-    // the round takes the proposal over
-    mt->alloc = cd->alloc;
-    cd->alloc = NULL;
-    PMIX_RELEASE(cd);
-    if (NULL != mt->cbfunc) {
-        mt->cbfunc(mt);
-    }
-}
-
-/* Ask the selected scheduler for a proposal for the round mt. Runs on
- * dsched_globals.evbase. The scheduler proposes from the round's snapshot
- * of the pool and the pending requests - on its own thread, if it likes,
- * since it touches nothing else - and answers through
- * dsched_sched_base_cbfunc. */
-void dsched_sched_base_schedule(dsched_meta_t *mt)
-{
-    dsched_sched_base_active_module_t *active = dsched_sched_globals.active;
-    dsched_shift_caddy_t *cd;
-    pmix_status_t rc;
-
-    if (NULL == active || NULL == active->module->schedule) {
-        // nobody to ask - the round has no proposal
-        if (NULL != mt->cbfunc) {
-            mt->cbfunc(mt);
-        }
-        return;
-    }
-    cd = PMIX_NEW(dsched_shift_caddy_t);
-    cd->mt = mt;
-    rc = active->module->schedule(cd);
-    if (PMIX_SUCCESS != rc && PMIX_OPERATION_IN_PROGRESS != rc) {
-        // it will not answer - the round has no proposal
-        PMIX_RELEASE(cd);
-        if (NULL != mt->cbfunc) {
-            mt->cbfunc(mt);
-        }
-    }
-}
-
 PMIX_CLASS_INSTANCE(dsched_sched_base_active_module_t,
                     pmix_list_item_t,
                     NULL, NULL);

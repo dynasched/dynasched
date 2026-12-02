@@ -136,7 +136,7 @@ A controller passing a request on adds what only it can say:
 
 ``dsched`` turns the request into a number of blocks - of the minimum
 allocatable unit, of whole nodes, or of the block it names - and queues
-it for a scheduling round. A request ``dsched`` could never meet is
+it for a scheduling cycle. A request ``dsched`` could never meet is
 refused at once, and one that names resources it cannot place yet, such
 as specific cpus or memory, is refused rather than silently ignored.
 

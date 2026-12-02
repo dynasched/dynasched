@@ -23,8 +23,11 @@ dsched_globals_t dsched_globals = {
     .resource_blocks = NULL,
     .blocks_span_packages = false,
     .pending = PMIX_LIST_STATIC_INIT(dsched_globals.pending),
-    .round_active = false,
-    .round_again = false,
+    .cycle_active = false,
+    .cycle_again = 0,
+    .next_cycle_id = 1,
+    .state_verbose = 0,
+    .state_output = -1,
     .next_session_id = 1,
     .next_alloc_id = 1,
     .avail.nnodes = 0,
@@ -285,6 +288,7 @@ static void sesscon(dsched_session_t *p)
     p->returning = false;
     p->answering = NULL;
     p->ends = 0;
+    p->state = 0;
     PMIX_CONSTRUCT(&p->nodes, pmix_pointer_array_t);
     pmix_pointer_array_init(&p->nodes, DSCHED_GLOBAL_ARRAY_BLOCK_SIZE,
                             DSCHED_GLOBAL_ARRAY_MAX_SIZE, DSCHED_GLOBAL_ARRAY_BLOCK_SIZE);
@@ -352,18 +356,11 @@ static void scon(dsched_shift_caddy_t *p)
     p->queries = NULL;
     p->nqueries = 0;
     p->req = NULL;
-    p->mt = NULL;
-    p->alloc = NULL;
-    p->evcbfunc = NULL;
     p->infocbfunc = NULL;
     p->toolcbfunc = NULL;
 }
 static void sdes(dsched_shift_caddy_t *p)
 {
-    // a proposal nobody took over
-    if (NULL != p->alloc) {
-        PMIX_RELEASE(p->alloc);
-    }
     if (NULL != p->hostname) {
         free(p->hostname);
     }
@@ -379,7 +376,9 @@ static void req_con(dsched_req_t *p)
 {
     PMIx_Load_procid(&p->requestor, NULL, PMIX_RANK_INVALID);
     p->directive = 0;
+    p->state = 0;
     p->pending = false;
+    p->notwaiting = false;
     p->copy = false;  // data is not a local copy
     p->data = NULL;
     p->ndata = 0;
@@ -540,7 +539,11 @@ PMIX_CLASS_INSTANCE(dsched_alloc_t,
 
 static void roundcon(dsched_meta_t *p)
 {
-    p->cbfunc = NULL;
+    p->id = 0;
+    p->state = 0;
+    p->trigger = 0;
+    p->decided = false;
+    p->stale = false;
     p->pool = NULL;
     p->npool = 0;
     p->blocks = NULL;

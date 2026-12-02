@@ -29,8 +29,16 @@
  *
  * A component is a scheduling algorithm. Several may be built, but one
  * is selected - the highest-priority that offers a module - and it alone
- * decides what is granted. It is handed a snapshot of the pool and the
- * pending requests, and proposes from it; dsched applies the proposal.
+ * decides what is granted.
+ *
+ * A scheduler is a pipeline of states in the cycle machine
+ * (src/runtime/dsched_state.h). The core starts a cycle on the events
+ * the scheduler asked to be woken for, builds the cycle's view - a
+ * snapshot of the pool and the pending requests - and enters the
+ * scheduler's first state with it. The scheduler's states read the view
+ * and propose; the last of them hands the cycle back by entering
+ * DSCHED_CYCLE_STATE_PROPOSED, and the core checks the proposal and
+ * applies it.
  */
 
 #ifndef DSCHED_MCA_SCHED_H
@@ -52,6 +60,7 @@
 #include "src/util/pmix_output.h"
 
 #include "src/include/dsched_globals.h"
+#include "src/runtime/dsched_state.h"
 
 BEGIN_C_DECLS
 
@@ -74,29 +83,28 @@ typedef int (*dsched_dsched_base_module_init_fn_t)(void);
  */
 typedef int (*dsched_dsched_base_module_finalize_fn_t)(void);
 
-/* Propose something for one scheduling round. The round is cd->mt: a
- * snapshot of the pool and of the pending requests, in queue order, which
- * the scheduler reads and does not change - on its own thread, if it
- * likes, since it is to touch no other DynaSched state. Its answer is a
- * dsched_alloc_t that grants one pending request some of the pool's
- * free blocks (status PMIX_SUCCESS) or refuses it (any other status), or
- * no proposal at all. It answers by setting cd->alloc to its proposal, or
- * leaving it NULL, and posting cd to dsched_globals.evbase at
- * dsched_sched_base_cbfunc, and returns PMIX_OPERATION_IN_PROGRESS; any
- * other return says it will not answer, and the round ends with no
- * proposal. */
-typedef pmix_status_t (*dsched_dsched_base_module_schedule_fn_t)(dsched_shift_caddy_t *cd);
-
 /*
  * Module Structure
+ *
+ * init() registers the scheduler's states (dsched_state_add), numbered
+ * from DSCHED_STATE_COMPONENT_MIN, on whatever event base it likes: they
+ * read only the cycle's view - the dsched_meta_t a state is entered with
+ * - and touch no other DynaSched state. The cycle enters entry once its
+ * view is built. The scheduler's answer is a dsched_alloc_t in the
+ * cycle's alloc, retained, that grants one pending request some of the
+ * pool's free blocks (status PMIX_SUCCESS) or refuses it (any other
+ * status) - or no proposal at all. Its last state hands the cycle back by
+ * entering DSCHED_CYCLE_STATE_PROPOSED.
  */
 typedef struct {
     /** Initialization Function */
     dsched_dsched_base_module_init_fn_t init;
     /** Finalization Function */
     dsched_dsched_base_module_finalize_fn_t finalize;
-    // compute schedule
-    dsched_dsched_base_module_schedule_fn_t schedule;
+    // the state a cycle enters once its view is built
+    int entry;
+    // what starts a cycle: DSCHED_TRIGGER_*
+    uint32_t triggers;
 } dsched_dsched_module_t;
 DSCHED_EXPORT extern dsched_dsched_module_t dsched_sched;
 
@@ -112,7 +120,7 @@ typedef pmix_mca_base_component_t dsched_dsched_base_component_t;
  * the same three by pasting its name, so the two cannot drift apart.
  * Bump it on any change to the module interface that a component built
  * against the previous one would not survive. */
-#define DSCHED_MCA_dsched_MAJOR_VERSION   4
+#define DSCHED_MCA_dsched_MAJOR_VERSION   5
 #define DSCHED_MCA_dsched_MINOR_VERSION   0
 #define DSCHED_MCA_dsched_RELEASE_VERSION 0
 

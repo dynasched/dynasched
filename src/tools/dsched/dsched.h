@@ -34,6 +34,7 @@
 
 #include "src/event/event-internal.h"
 #include "src/include/dsched_globals.h"
+#include "src/runtime/dsched_state.h"
 
 BEGIN_C_DECLS
 
@@ -45,12 +46,24 @@ extern pmix_status_t dsched_nodes_init(void);
 extern void dsched_nodes_controller_attached(void);
 extern void dsched_controller_attached(const pmix_proc_t *controller);
 
+/* The core's states (src/runtime/dsched_state.h): registered once, before
+ * a scheduler is selected */
+extern pmix_status_t dsched_register_states(void);
+/* the request machine's states whose handlers are in session.c */
+extern void dsched_req_received(dsched_state_caddy_t *cd);
+extern void dsched_req_validated(dsched_state_caddy_t *cd);
+extern void dsched_req_refused(dsched_state_caddy_t *cd);
+/* A request is done with: its requester has had every answer it will get */
+extern void dsched_req_finished(dsched_req_t *req);
+
 /* scheduling - all on dsched_globals.evbase */
-extern void dsched_schedule_requests(void);
+/* Something happened that may let a pending request be decided
+ * (DSCHED_TRIGGER_*): start a cycle, if the scheduler wants one for it */
+extern void dsched_cycle_trigger(uint32_t why);
 extern pmix_status_t dsched_release_allocation(dsched_req_t *req);
 /* Take a PMIX_ALLOC_EXTEND: queue it, or - for more time alone - apply it.
  * Answers req, now or later, and takes over the reference it came with */
-extern void dsched_extend_request(dsched_req_t *req, bool notwaiting);
+extern void dsched_extend_request(dsched_req_t *req);
 /* Cancel the pending requests a PMIX_ALLOC_REQ_CANCEL names. *ilist
  * receives what to answer it with, if anything */
 extern pmix_status_t dsched_cancel_request(dsched_req_t *req, void **ilist);

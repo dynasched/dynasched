@@ -63,15 +63,6 @@ typedef struct {
 
 DSCHED_EXPORT extern dsched_sched_globals_t dsched_sched_globals;
 
-/* Ask the selected scheduler for a proposal for the round mt, whose
- * cbfunc is called with the proposal in mt->alloc, or none. Runs on
- * dsched_globals.evbase. */
-DSCHED_EXPORT void dsched_sched_base_schedule(dsched_meta_t *mt);
-
-/* Where a scheduler posts its answer - see the schedule function in
- * dsched.h. Runs on dsched_globals.evbase. */
-DSCHED_EXPORT void dsched_sched_base_cbfunc(int sd, short args, void *cbdata);
-
 END_C_DECLS
 
 #endif

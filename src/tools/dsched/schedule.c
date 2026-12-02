@@ -8,21 +8,28 @@
  */
 
 /*
- * Scheduling rounds, and what they grant.
+ * Scheduling cycles, and what they grant.
  *
- * Allocation requests wait on dsched_globals.pending, oldest first. A
- * round hands the selected scheduler a snapshot of the pool, its
- * resource blocks and that queue; it proposes, and the round applies the
- * proposal here. A refusal answers the requester with the
- * reason. A grant takes the blocks, and is carried out by the runtime that
- * is to run the session: with a system controller attached, dsched directs
- * it to instantiate the session (PMIx_Session_control), and answers the
- * requester - with the grant, node by node - only once the controller has.
- * The answer informs the requester; it is not what makes the session.
- * Without a controller there is no runtime to direct, and the answer is
- * all there is. A round that decided anything runs another, since the next
- * request may now be decided too. Only one round runs at a time, so a
- * proposal is always made from the state it is applied to.
+ * Allocation requests wait on dsched_globals.pending: extensions first,
+ * then the rest, oldest first. A cycle is one pass through the cycle
+ * machine (src/runtime/dsched_state.h): it is TRIGGERED by something the
+ * selected scheduler asked to be woken for, the core builds its VIEW - a
+ * snapshot of the pool, its resource blocks and that queue - the
+ * scheduler's own states propose from it, and once it is PROPOSED the
+ * core checks the proposal against the state as it is now and COMMITTED
+ * applies it. A refusal answers the requester with the reason. A grant
+ * takes the blocks, and is carried out by the runtime that is to run the
+ * session: with a system controller attached, dsched directs it to
+ * instantiate the session (PMIx_Session_control), and answers the
+ * requester - with the grant, node by node - only once the controller
+ * has. The answer informs the requester; it is not what makes the
+ * session. Without a controller there is no runtime to direct, and the
+ * answer is all there is. Once DONE, a cycle that decided anything runs
+ * another, if the scheduler wants it, since the next request may now be
+ * decided too. Only one cycle runs at a time.
+ *
+ * Requests and sessions move through their own machines as this happens,
+ * so that every step can be observed and logged.
  *
  * Everything here runs on dsched_globals.evbase.
  */
@@ -40,6 +47,7 @@
 
 #include "src/mca/dsched/base/base.h"
 #include "src/runtime/dsched_blocks.h"
+#include "src/runtime/dsched_state.h"
 #include "src/tools/dsched/dsched.h"
 
 static void reply_release(void *cbdata)
@@ -86,6 +94,12 @@ void dsched_reply(dsched_req_t *req, pmix_status_t status, void *ilist)
     req->ndata = 0;
 }
 
+/* A request is done with: its requester has had every answer it will get */
+void dsched_req_finished(dsched_req_t *req)
+{
+    DSCHED_ACTIVATE_REQ_STATE(req, DSCHED_REQ_STATE_ANSWERED);
+}
+
 /* Answer the requests that repeat req as req was answered: with the grant
  * of session, or with status */
 static void answer_followers(dsched_req_t *req, pmix_status_t status, dsched_session_t *session)
@@ -98,6 +112,7 @@ static void answer_followers(dsched_req_t *req, pmix_status_t status, dsched_ses
         } else {
             dsched_reply(item->req, status, NULL);
         }
+        dsched_req_finished(item->req);
         PMIX_RELEASE(item);
     }
 }
@@ -127,6 +142,9 @@ void dsched_end_session(dsched_session_t *session)
 {
     dsched_req_t *req, *next;
 
+    if (0 <= session->index) {
+        DSCHED_ACTIVATE_SSN_STATE(session, DSCHED_SSN_STATE_ENDED);
+    }
     PMIX_LIST_FOREACH_SAFE(req, next, &dsched_globals.pending, dsched_req_t) {
         if (session != req->target) {
             continue;
@@ -135,8 +153,10 @@ void dsched_end_session(dsched_session_t *session)
                             "%s %s has ended - dropped a request from %s to extend it",
                             PMIX_NAME_PRINT(&dsched_globals.myid), session->alloc_refid,
                             PMIX_NAME_PRINT(&req->requestor));
+        DSCHED_ACTIVATE_REQ_STATE(req, DSCHED_REQ_STATE_CANCELLED);
         dsched_reply(req, PMIX_ERR_NOT_FOUND, NULL);
         answer_followers(req, PMIX_ERR_NOT_FOUND, NULL);
+        dsched_req_finished(req);
         dequeue(req);
     }
     dsched_blocks_drop_session(session->session_id);
@@ -406,9 +426,12 @@ static void instantiated(int sd, short args, void *cbdata)
                             PMIX_NAME_PRINT(&dsched_globals.myid), session->alloc_refid,
                             session->session_id,
                             PMIX_NAME_PRINT(&dsched_globals.syscontroller));
+        DSCHED_ACTIVATE_SSN_STATE(session, DSCHED_SSN_STATE_ACTIVE);
         if (NULL != req) {
+            DSCHED_ACTIVATE_REQ_STATE(req, DSCHED_REQ_STATE_APPLIED);
             dsched_reply(req, PMIX_SUCCESS, dsched_grant_info(session, req));
             answer_followers(req, PMIX_SUCCESS, session);
+            dsched_req_finished(req);
         }
     } else {
         /* nothing was made of it, so it is ours again */
@@ -422,8 +445,9 @@ static void instantiated(int sd, short args, void *cbdata)
         if (NULL != req) {
             dsched_reply(req, cd->status, NULL);
             answer_followers(req, cd->status, NULL);
+            dsched_req_finished(req);
         }
-        dsched_schedule_requests();
+        dsched_cycle_trigger(DSCHED_TRIGGER_FREED);
     }
     if (NULL != req) {
         PMIX_RELEASE(req);
@@ -642,6 +666,7 @@ static void answer_extension(dsched_ext_caddy_t *cd, pmix_status_t status)
     dsched_req_item_t *item;
 
     if (PMIX_SUCCESS == status) {
+        DSCHED_ACTIVATE_REQ_STATE(cd->req, DSCHED_REQ_STATE_APPLIED);
         dsched_reply(cd->req, status,
                      grant_info_of(cd->session, cd->req, &cd->nodes, &cd->blocks,
                                    cd->req->user_refid));
@@ -650,8 +675,10 @@ static void answer_extension(dsched_ext_caddy_t *cd, pmix_status_t status)
     }
     while (NULL != (item = (dsched_req_item_t *) pmix_list_remove_first(&cd->req->followers))) {
         dsched_reply(item->req, status, NULL);
+        dsched_req_finished(item->req);
         PMIX_RELEASE(item);
     }
+    dsched_req_finished(cd->req);
 }
 
 /* Back on dsched_globals.evbase: the controller has applied the extension,
@@ -662,6 +689,10 @@ static void extended(int sd, short args, void *cbdata)
     DSCHED_HIDE_UNUSED_PARAMS(sd, args);
 
     PMIX_ACQUIRE_OBJECT(cd);
+    if (0 <= cd->session->index && !cd->session->returning) {
+        // the change is over, one way or the other
+        DSCHED_ACTIVATE_SSN_STATE(cd->session, DSCHED_SSN_STATE_ACTIVE);
+    }
     if (PMIX_SUCCESS == cd->status) {
         change_limit(cd->session, cd->req, cd->reduce);
         pmix_output_verbose(1, dsched_globals.output,
@@ -679,7 +710,7 @@ static void extended(int sd, short args, void *cbdata)
                             PMIx_Error_string(cd->status));
         undo_extension(cd);
         answer_extension(cd, cd->status);
-        dsched_schedule_requests();
+        dsched_cycle_trigger(DSCHED_TRIGGER_FREED);
     }
     PMIX_RELEASE(cd);
 }
@@ -796,6 +827,7 @@ static void apply_extension(dsched_ext_caddy_t *cd)
     if (dsched_globals.controller_connected && cd->session->on_rte) {
         rc = direct_extension(cd);
         if (PMIX_SUCCESS == rc) {
+            DSCHED_ACTIVATE_SSN_STATE(cd->session, DSCHED_SSN_STATE_CHANGING);
             return;
         }
         pmix_output_verbose(1, dsched_globals.output,
@@ -807,7 +839,7 @@ static void apply_extension(dsched_ext_caddy_t *cd)
         undo_extension(cd);
         answer_extension(cd, rc);
         PMIX_RELEASE(cd);
-        dsched_schedule_requests();
+        dsched_cycle_trigger(DSCHED_TRIGGER_FREED);
         return;
     }
     change_limit(cd->session, cd->req, cd->reduce);
@@ -815,7 +847,7 @@ static void apply_extension(dsched_ext_caddy_t *cd)
     PMIX_RELEASE(cd);
 }
 
-/* Apply an EXTEND the round granted: the proposal's blocks join the
+/* Apply an EXTEND the cycle granted: the proposal's blocks join the
  * session it names. If that session has ended, or is on its way out,
  * there is nothing to extend */
 static bool grow(dsched_req_t *req, dsched_alloc_t *alloc)
@@ -831,6 +863,7 @@ static bool grow(dsched_req_t *req, dsched_alloc_t *alloc)
     if (0 > session->index || session->returning) {
         dsched_reply(req, PMIX_ERR_NOT_FOUND, NULL);
         answer_followers(req, PMIX_ERR_NOT_FOUND, NULL);
+        dsched_req_finished(req);
         dequeue(req);
         return true;
     }
@@ -910,7 +943,7 @@ static bool owns(const dsched_req_t *req, const dsched_session_t *session)
     return req->have_uid && (0 == req->uid || req->uid == session->uid);
 }
 
-void dsched_extend_request(dsched_req_t *req, bool notwaiting)
+void dsched_extend_request(dsched_req_t *req)
 {
     dsched_session_t *session;
     dsched_ext_caddy_t *cd;
@@ -941,14 +974,14 @@ void dsched_extend_request(dsched_req_t *req, bool notwaiting)
                             PMIX_NAME_PRINT(&req->requestor),
                             (NULL != req->alloc_refid) ? req->alloc_refid : "its session",
                             PMIx_Error_string(rc));
-        dsched_reply(req, rc, NULL);
-        PMIX_RELEASE(req);
+        req->status = rc;
+        DSCHED_ACTIVATE_REQ_STATE(req, DSCHED_REQ_STATE_REFUSED);
         return;
     }
     PMIX_RETAIN(session);
     req->target = session;
 
-    if (notwaiting) {
+    if (req->notwaiting) {
         void *ack = PMIx_Info_list_start();
 
         PMIx_Info_list_add(ack, PMIX_ALLOC_ID, session->alloc_refid, PMIX_STRING);
@@ -982,7 +1015,7 @@ void dsched_extend_request(dsched_req_t *req, bool notwaiting)
         pmix_list_insert_pos(&dsched_globals.pending, &first->super, &req->super);
     }
     req->pending = true;
-    dsched_schedule_requests();
+    DSCHED_ACTIVATE_REQ_STATE(req, DSCHED_REQ_STATE_QUEUED);
 }
 
 /* Does a cancel name this pending request? By PMIX_ALLOC_ID: a NEW that
@@ -1039,8 +1072,10 @@ pmix_status_t dsched_cancel_request(dsched_req_t *req, void **ilist)
                                 PMIX_NAME_PRINT(&dsched_globals.myid),
                                 PMIX_NAME_PRINT(&p->requestor),
                                 PMIX_NAME_PRINT(&req->requestor));
+            DSCHED_ACTIVATE_REQ_STATE(p, DSCHED_REQ_STATE_CANCELLED);
             dsched_reply(p, PMIX_ERR_JOB_CANCELED, NULL);
             answer_followers(p, PMIX_ERR_JOB_CANCELED, NULL);
+            dsched_req_finished(p);
             dequeue(p);
         }
         return PMIX_SUCCESS;
@@ -1075,8 +1110,8 @@ pmix_status_t dsched_cancel_request(dsched_req_t *req, void **ilist)
 }
 
 /* Apply a grant: the request gets the proposal's blocks. Returns false,
- * changing nothing, if one of them is no longer free - which a round
- * run on the state it applies to cannot propose. */
+ * changing nothing, if one of them is no longer free - which a proposal
+ * made from an up-to-date view cannot name. */
 static bool grant(dsched_req_t *req, dsched_alloc_t *alloc)
 {
     dsched_session_t *session;
@@ -1097,6 +1132,7 @@ static bool grant(dsched_req_t *req, dsched_alloc_t *alloc)
             return false;
         }
     }
+    DSCHED_ACTIVATE_REQ_STATE(req, DSCHED_REQ_STATE_DECIDED);
     if (PMIX_ALLOC_EXTEND == req->directive) {
         return grow(req, alloc);
     }
@@ -1138,6 +1174,7 @@ static bool grant(dsched_req_t *req, dsched_alloc_t *alloc)
         }
     }
     session->index = pmix_pointer_array_add(&dsched_globals.sessions, session);
+    DSCHED_ACTIVATE_SSN_STATE(session, DSCHED_SSN_STATE_GRANTED);
 
     list = PMIx_Argv_join(names, ',');
     PMIx_Argv_free(names);
@@ -1163,78 +1200,87 @@ static bool grant(dsched_req_t *req, dsched_alloc_t *alloc)
             dsched_end_session(session);
             dsched_reply(req, rc, NULL);
             answer_followers(req, rc, NULL);
+            dsched_req_finished(req);
             PMIX_RELEASE(req);
         }
     } else {
         start_limit(session, req);
+        DSCHED_ACTIVATE_SSN_STATE(session, DSCHED_SSN_STATE_ACTIVE);
+        DSCHED_ACTIVATE_REQ_STATE(req, DSCHED_REQ_STATE_APPLIED);
         dsched_reply(req, PMIX_SUCCESS, dsched_grant_info(session, req));
         answer_followers(req, PMIX_SUCCESS, session);
+        dsched_req_finished(req);
     }
     dequeue(req);
     return true;
 }
 
-/* the round is over - apply what it chose, and run another if that
- * may decide the next request */
-static void round_done(dsched_meta_t *mt)
+/* Start a cycle for why, if the scheduler wants one for it (or force),
+ * there is anything to decide, and no cycle is running - one wanted while
+ * a cycle runs is started once it is done. */
+static void start_cycle(uint32_t why, bool force)
 {
-    dsched_alloc_t *alloc = mt->alloc;
-    dsched_req_t *req;
-    bool decided = false;
+    dsched_dsched_module_t *module;
+    dsched_meta_t *mt;
 
-    dsched_globals.round_active = false;
-
-    /* the request may have left the queue while the round ran - its
-     * requester went away - and then there is nothing to apply */
-    if (NULL != alloc && NULL != alloc->req && alloc->req->pending) {
-        req = alloc->req;
-        if (PMIX_SUCCESS == alloc->status) {
-            decided = grant(req, alloc);
-            if (!decided) {
-                dsched_globals.round_again = true;
-            }
-        } else {
-            pmix_output_verbose(1, dsched_globals.output,
-                                "%s refused a request from %s: %s",
-                                PMIX_NAME_PRINT(&dsched_globals.myid),
-                                PMIX_NAME_PRINT(&req->requestor),
-                                PMIx_Error_string(alloc->status));
-            dsched_reply(req, alloc->status, NULL);
-            answer_followers(req, alloc->status, NULL);
-            dequeue(req);
-            decided = true;
+    if (NULL == dsched_sched_globals.active) {
+        return;
+    }
+    module = dsched_sched_globals.active->module;
+    if (!force) {
+        why &= module->triggers;
+        if (0 == why) {
+            return;
         }
     }
-    PMIX_RELEASE(mt);
-
-    if (decided || dsched_globals.round_again) {
-        dsched_globals.round_again = false;
-        dsched_schedule_requests();
-    }
-}
-
-/* Start a round, if there is anything to decide and no round running.
- * A round asked for while one runs is run after it. */
-void dsched_schedule_requests(void)
-{
-    dsched_meta_t *mt;
-    dsched_node_t *node;
-    dsched_block_t *b;
-    dsched_req_t *req;
-    int n, m, cnt, *poolidx;
-
-    if (dsched_globals.round_active) {
-        dsched_globals.round_again = true;
+    if (dsched_globals.cycle_active) {
+        dsched_globals.cycle_again |= why;
         return;
     }
     if (0 == pmix_list_get_size(&dsched_globals.pending)) {
         return;
     }
-
     mt = PMIX_NEW(dsched_meta_t);
-    mt->cbfunc = round_done;
+    mt->id = dsched_globals.next_cycle_id++;
+    if (0 == dsched_globals.next_cycle_id) {
+        dsched_globals.next_cycle_id = 1;
+    }
+    mt->trigger = why;
+    dsched_globals.cycle_active = true;
+    DSCHED_ACTIVATE_CYCLE_STATE(mt, DSCHED_CYCLE_STATE_TRIGGERED);
+    // the machine holds it from here
+    PMIX_RELEASE(mt);
+}
 
-    /* the pool, as the round sees it */
+void dsched_cycle_trigger(uint32_t why)
+{
+    start_cycle(why, false);
+}
+
+/* REQUEST QUEUED: something new to decide */
+static void req_queued(dsched_state_caddy_t *cd)
+{
+    DSCHED_HIDE_UNUSED_PARAMS(cd);
+    dsched_cycle_trigger(DSCHED_TRIGGER_QUEUED);
+}
+
+/* CYCLE TRIGGERED: a cycle begins */
+static void cycle_triggered(dsched_state_caddy_t *cd)
+{
+    DSCHED_ACTIVATE_CYCLE_STATE(cd->cycle, DSCHED_CYCLE_STATE_VIEW);
+}
+
+/* CYCLE VIEW: build what the scheduler reads - a snapshot of the pool, its
+ * blocks and the queue - and hand the cycle to its first state */
+static void cycle_view(dsched_state_caddy_t *cd)
+{
+    dsched_meta_t *mt = cd->cycle;
+    dsched_node_t *node;
+    dsched_block_t *b;
+    dsched_req_t *req;
+    int n, m, cnt, *poolidx;
+
+    /* the pool, as the cycle sees it */
     cnt = 0;
     for (n = 0; n < dsched_globals.nodes.size; n++) {
         if (NULL != pmix_pointer_array_get_item(&dsched_globals.nodes, n)) {
@@ -1300,8 +1346,110 @@ void dsched_schedule_requests(void)
         }
     }
 
-    dsched_globals.round_active = true;
-    dsched_sched_base_schedule(mt);
+    DSCHED_ACTIVATE_CYCLE_STATE(mt, dsched_sched_globals.active->module->entry);
+}
+
+/* CYCLE PROPOSED: the scheduler has handed the cycle back */
+static void cycle_proposed(dsched_state_caddy_t *cd)
+{
+    DSCHED_ACTIVATE_CYCLE_STATE(cd->cycle, DSCHED_CYCLE_STATE_COMMITTED);
+}
+
+/* CYCLE COMMITTED: check the proposal against the state as it is now, and
+ * apply it */
+static void cycle_committed(dsched_state_caddy_t *cd)
+{
+    dsched_meta_t *mt = cd->cycle;
+    dsched_alloc_t *alloc = mt->alloc;
+    dsched_req_t *req;
+
+    /* the request may have left the queue while the scheduler ran - its
+     * requester went away - and then there is nothing to apply */
+    if (NULL != alloc && NULL != alloc->req && alloc->req->pending) {
+        req = alloc->req;
+        if (PMIX_SUCCESS == alloc->status) {
+            if (grant(req, alloc)) {
+                mt->decided = true;
+            } else {
+                mt->stale = true;
+            }
+        } else {
+            pmix_output_verbose(1, dsched_globals.output,
+                                "%s refused a request from %s: %s",
+                                PMIX_NAME_PRINT(&dsched_globals.myid),
+                                PMIX_NAME_PRINT(&req->requestor),
+                                PMIx_Error_string(alloc->status));
+            DSCHED_ACTIVATE_REQ_STATE(req, DSCHED_REQ_STATE_DECIDED);
+            dsched_reply(req, alloc->status, NULL);
+            answer_followers(req, alloc->status, NULL);
+            dsched_req_finished(req);
+            dequeue(req);
+            mt->decided = true;
+        }
+    }
+    DSCHED_ACTIVATE_CYCLE_STATE(mt, DSCHED_CYCLE_STATE_DONE);
+}
+
+/* CYCLE DONE: run another if the scheduler wants one for what this one
+ * decided or for what happened while it ran - or if what it proposed no
+ * longer applied */
+static void cycle_done(dsched_state_caddy_t *cd)
+{
+    dsched_meta_t *mt = cd->cycle;
+    uint32_t why = dsched_globals.cycle_again;
+
+    dsched_globals.cycle_active = false;
+    dsched_globals.cycle_again = 0;
+    if (mt->decided) {
+        why |= DSCHED_TRIGGER_DECIDED;
+    }
+    if (mt->stale) {
+        start_cycle(why, true);
+    } else if (0 != why) {
+        start_cycle(why, false);
+    }
+}
+
+/* Register the core's states. Called once, before a scheduler is
+ * selected, so that none can replace them. */
+pmix_status_t dsched_register_states(void)
+{
+    static const struct {
+        dsched_machine_t machine;
+        int state;
+        const char *name;
+        dsched_state_cbfunc_t cbfunc;
+    } core[] = {
+        {DSCHED_MACHINE_REQUEST, DSCHED_REQ_STATE_RECEIVED, "RECEIVED", dsched_req_received},
+        {DSCHED_MACHINE_REQUEST, DSCHED_REQ_STATE_VALIDATED, "VALIDATED", dsched_req_validated},
+        {DSCHED_MACHINE_REQUEST, DSCHED_REQ_STATE_REFUSED, "REFUSED", dsched_req_refused},
+        {DSCHED_MACHINE_REQUEST, DSCHED_REQ_STATE_QUEUED, "QUEUED", req_queued},
+        {DSCHED_MACHINE_REQUEST, DSCHED_REQ_STATE_CANCELLED, "CANCELLED", dsched_state_mark},
+        {DSCHED_MACHINE_REQUEST, DSCHED_REQ_STATE_DECIDED, "DECIDED", dsched_state_mark},
+        {DSCHED_MACHINE_REQUEST, DSCHED_REQ_STATE_APPLIED, "APPLIED", dsched_state_mark},
+        {DSCHED_MACHINE_REQUEST, DSCHED_REQ_STATE_ANSWERED, "ANSWERED", dsched_state_mark},
+        {DSCHED_MACHINE_SESSION, DSCHED_SSN_STATE_GRANTED, "GRANTED", dsched_state_mark},
+        {DSCHED_MACHINE_SESSION, DSCHED_SSN_STATE_ACTIVE, "ACTIVE", dsched_state_mark},
+        {DSCHED_MACHINE_SESSION, DSCHED_SSN_STATE_CHANGING, "CHANGING", dsched_state_mark},
+        {DSCHED_MACHINE_SESSION, DSCHED_SSN_STATE_RETURNING, "RETURNING", dsched_state_mark},
+        {DSCHED_MACHINE_SESSION, DSCHED_SSN_STATE_ENDED, "ENDED", dsched_state_mark},
+        {DSCHED_MACHINE_CYCLE, DSCHED_CYCLE_STATE_TRIGGERED, "TRIGGERED", cycle_triggered},
+        {DSCHED_MACHINE_CYCLE, DSCHED_CYCLE_STATE_VIEW, "VIEW", cycle_view},
+        {DSCHED_MACHINE_CYCLE, DSCHED_CYCLE_STATE_PROPOSED, "PROPOSED", cycle_proposed},
+        {DSCHED_MACHINE_CYCLE, DSCHED_CYCLE_STATE_COMMITTED, "COMMITTED", cycle_committed},
+        {DSCHED_MACHINE_CYCLE, DSCHED_CYCLE_STATE_DONE, "DONE", cycle_done},
+    };
+    size_t n;
+    pmix_status_t rc;
+
+    for (n = 0; n < sizeof(core) / sizeof(core[0]); n++) {
+        rc = dsched_state_add_core(core[n].machine, core[n].state, core[n].name, core[n].cbfunc,
+                                   dsched_globals.evbase);
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+    }
+    return PMIX_SUCCESS;
 }
 
 static bool name_matches(const dsched_node_t *node, const char *name)
@@ -1412,7 +1560,11 @@ static void terminated(int sd, short args, void *cbdata)
     DSCHED_HIDE_UNUSED_PARAMS(sd, args);
 
     PMIX_ACQUIRE_OBJECT(cd);
+    if (PMIX_SUCCESS == cd->status) {
+        DSCHED_ACTIVATE_REQ_STATE(cd->req, DSCHED_REQ_STATE_APPLIED);
+    }
     dsched_reply(cd->req, cd->status, NULL);
+    dsched_req_finished(cd->req);
     PMIX_RELEASE(cd);
 }
 
@@ -1442,6 +1594,7 @@ static pmix_status_t return_session(dsched_session_t *session, dsched_req_t *req
     pmix_status_t rc;
 
     session->returning = true;
+    DSCHED_ACTIVATE_SSN_STATE(session, DSCHED_SSN_STATE_RETURNING);
     if (PMIx_Check_procid(&req->client, &dsched_globals.syscontroller)) {
         pmix_output_verbose(1, dsched_globals.output,
                             "%s released %s - held until %s gives it back",
@@ -1792,14 +1945,17 @@ void dsched_drop_requests(const pmix_proc_t *requestor)
                                &req->followers);
                 pmix_list_insert_pos(&dsched_globals.pending, &req->super, &heir->super);
                 heir->pending = true;
+                DSCHED_ACTIVATE_REQ_STATE(heir, DSCHED_REQ_STATE_QUEUED);
             }
+            DSCHED_ACTIVATE_REQ_STATE(req, DSCHED_REQ_STATE_CANCELLED);
             dsched_reply(req, PMIX_ERR_LOST_CONNECTION, NULL);
+            dsched_req_finished(req);
             dequeue(req);
             dropped = true;
         }
     }
     if (dropped) {
         // the request that was holding up the queue may have gone
-        dsched_schedule_requests();
+        dsched_cycle_trigger(DSCHED_TRIGGER_LEFT);
     }
 }

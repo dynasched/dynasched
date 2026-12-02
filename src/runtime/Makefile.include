@@ -31,10 +31,12 @@ EXTRA_DIST += \
 headers += \
 	runtime/dsched_rte.h \
 	runtime/dsched_progress_threads.h \
-	runtime/dsched_blocks.h
+	runtime/dsched_blocks.h \
+	runtime/dsched_state.h
 
 libdsched_la_SOURCES += \
 	runtime/dsched_rte.c \
 	runtime/dsched_mca_params.c \
 	runtime/dsched_progress_threads.c \
-	runtime/dsched_blocks.c
+	runtime/dsched_blocks.c \
+	runtime/dsched_state.c
