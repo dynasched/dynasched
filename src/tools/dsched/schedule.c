@@ -13,12 +13,16 @@
  * Allocation requests wait on dsched_globals.pending, oldest first. A
  * round hands the schedulers a snapshot of the pool, its resource blocks
  * and that queue; they propose, the meta component chooses one proposal,
- * and the round applies it here: a grant takes the blocks and answers the
- * requester with them, node by node, and a refusal answers it with the
- * reason. A round that did
- * either runs another, since the next request may now be decided too.
- * Only one round runs at a time, so a proposal is always made from the
- * state it is applied to.
+ * and the round applies it here. A refusal answers the requester with the
+ * reason. A grant takes the blocks, and is carried out by the runtime that
+ * is to run the session: with a system controller attached, dsched directs
+ * it to instantiate the session (PMIx_Session_control), and answers the
+ * requester - with the grant, node by node - only once the controller has.
+ * The answer informs the requester; it is not what makes the session.
+ * Without a controller there is no runtime to direct, and the answer is
+ * all there is. A round that decided anything runs another, since the next
+ * request may now be decided too. Only one round runs at a time, so a
+ * proposal is always made from the state it is applied to.
  *
  * Everything here runs on dsched_globals.evbase.
  */
@@ -104,6 +108,27 @@ static void dequeue(dsched_req_t *req)
         pmix_list_remove_item(&dsched_globals.pending, &req->super);
         req->pending = false;
         PMIX_RELEASE(req);
+    }
+}
+
+/* A new allocation id */
+char *dsched_new_alloc_id(void)
+{
+    char *id = NULL;
+
+    pmix_asprintf(&id, "%s.%u", dsched_globals.myid.nspace, dsched_globals.next_alloc_id++);
+    return id;
+}
+
+/* A session is over: what it holds is free, and the blocks its users
+ * defined in it go */
+void dsched_end_session(dsched_session_t *session)
+{
+    dsched_blocks_drop_session(session->session_id);
+    if (0 <= session->index) {
+        pmix_pointer_array_set_item(&dsched_globals.sessions, session->index, NULL);
+        session->index = -1;
+        PMIX_RELEASE(session);
     }
 }
 
@@ -261,6 +286,163 @@ void *dsched_grant_info(dsched_session_t *session, dsched_req_t *req)
     return ilist;
 }
 
+/* Directing the controller to instantiate a granted session */
+typedef struct {
+    pmix_object_t super;
+    dsched_event_t ev;
+    dsched_session_t *session;  // retained
+    pmix_data_array_t dirs;     // the directives, kept until PMIx is done
+    pmix_status_t status;
+} dsched_inst_caddy_t;
+
+static void icon(dsched_inst_caddy_t *p)
+{
+    p->session = NULL;
+    PMIX_DATA_ARRAY_CONSTRUCT(&p->dirs, 0, PMIX_INFO);
+    p->status = PMIX_ERROR;
+}
+static void ides(dsched_inst_caddy_t *p)
+{
+    if (NULL != p->session) {
+        PMIX_RELEASE(p->session);
+    }
+    PMIX_DATA_ARRAY_DESTRUCT(&p->dirs);
+}
+static PMIX_CLASS_INSTANCE(dsched_inst_caddy_t, pmix_object_t, icon, ides);
+
+/* Back on dsched_globals.evbase: the controller has taken the grant, and
+ * the requester is told - or it has not, and the grant is undone */
+static void instantiated(int sd, short args, void *cbdata)
+{
+    dsched_inst_caddy_t *cd = (dsched_inst_caddy_t *) cbdata;
+    dsched_session_t *session = cd->session;
+    dsched_req_t *req = session->answering;
+    DSCHED_HIDE_UNUSED_PARAMS(sd, args);
+
+    PMIX_ACQUIRE_OBJECT(cd);
+
+    session->answering = NULL;
+    if (PMIX_SUCCESS == cd->status) {
+        session->on_rte = true;
+        pmix_output_verbose(1, dsched_globals.output,
+                            "%s %s instantiated as session %u by %s",
+                            PMIX_NAME_PRINT(&dsched_globals.myid), session->alloc_refid,
+                            session->session_id,
+                            PMIX_NAME_PRINT(&dsched_globals.syscontroller));
+        if (NULL != req) {
+            dsched_reply(req, PMIX_SUCCESS, dsched_grant_info(session, req));
+            answer_followers(req, PMIX_SUCCESS, session);
+        }
+    } else {
+        /* nothing was made of it, so it is ours again */
+        pmix_output_verbose(1, dsched_globals.output,
+                            "%s %s for %s was not instantiated by %s: %s",
+                            PMIX_NAME_PRINT(&dsched_globals.myid), session->alloc_refid,
+                            PMIX_NAME_PRINT(&session->requestor),
+                            PMIX_NAME_PRINT(&dsched_globals.syscontroller),
+                            PMIx_Error_string(cd->status));
+        dsched_end_session(session);
+        if (NULL != req) {
+            dsched_reply(req, cd->status, NULL);
+            answer_followers(req, cd->status, NULL);
+        }
+        dsched_schedule_requests();
+    }
+    if (NULL != req) {
+        PMIX_RELEASE(req);
+    }
+    PMIX_RELEASE(cd);
+}
+
+/* On the PMIx progress thread: capture and shift */
+static void instantiate_cb(pmix_status_t status, pmix_info_t *info, size_t ninfo, void *cbdata,
+                           pmix_release_cbfunc_t release_fn, void *release_cbdata)
+{
+    dsched_inst_caddy_t *cd = (dsched_inst_caddy_t *) cbdata;
+    DSCHED_HIDE_UNUSED_PARAMS(info, ninfo);
+
+    cd->status = status;
+    if (NULL != release_fn) {
+        release_fn(release_cbdata);
+    }
+    DSCHED_THREADSHIFT(cd, dsched_globals.evbase, instantiated);
+}
+
+/* Direct the controller to instantiate a session: on the nodes it was
+ * granted, holding what it was granted on each, for the user it was
+ * granted to, and named by our ids. The requester is named too, so that a
+ * controller that passed the request on can finish it. */
+static pmix_status_t instantiate(dsched_session_t *session, dsched_req_t *req)
+{
+    dsched_inst_caddy_t *cd;
+    void *dirs, *res, *grant;
+    pmix_data_array_t darray;
+    pmix_info_t *info;
+    pmix_proc_t requestor;
+    uint32_t uid, gid;
+    bool yes = true;
+    size_t n;
+    pmix_status_t rc;
+
+    /* the grant's node list and per-node resources are the session's
+     * resources */
+    grant = dsched_grant_info(session, NULL);
+    PMIX_DATA_ARRAY_CONSTRUCT(&darray, 0, PMIX_INFO);
+    rc = PMIx_Info_list_convert(grant, &darray);
+    PMIx_Info_list_release(grant);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    res = PMIx_Info_list_start();
+    info = (pmix_info_t *) darray.array;
+    for (n = 0; n < darray.size; n++) {
+        if (PMIX_CHECK_KEY(&info[n], PMIX_ALLOC_NODE_LIST) ||
+            PMIX_CHECK_KEY(&info[n], PMIX_ALLOC_NODE_RESOURCES)) {
+            PMIx_Info_list_xfer(res, &info[n]);
+        }
+    }
+    PMIX_DATA_ARRAY_DESTRUCT(&darray);
+
+    dirs = PMIx_Info_list_start();
+    PMIx_Info_list_add(dirs, PMIX_SESSION_INSTANTIATE, &yes, PMIX_BOOL);
+    rc = PMIx_Info_list_convert(res, &darray);
+    PMIx_Info_list_release(res);
+    if (PMIX_SUCCESS != rc) {
+        PMIx_Info_list_release(dirs);
+        return rc;
+    }
+    PMIx_Info_list_add(dirs, PMIX_SESSION_RESOURCES, &darray, PMIX_DATA_ARRAY);
+    PMIX_DATA_ARRAY_DESTRUCT(&darray);
+    PMIx_Info_list_add(dirs, PMIX_ALLOC_ID, session->alloc_refid, PMIX_STRING);
+    if (NULL != session->user_refid) {
+        PMIx_Info_list_add(dirs, PMIX_ALLOC_REQ_ID, session->user_refid, PMIX_STRING);
+    }
+    /* whom it belongs to: whom the request asked for, else the requester */
+    uid = (req->have_alloc_uid) ? req->alloc_uid : session->uid;
+    gid = (req->have_alloc_gid) ? req->alloc_gid : session->gid;
+    PMIx_Info_list_add(dirs, PMIX_ALLOC_UID, &uid, PMIX_UINT32);
+    PMIx_Info_list_add(dirs, PMIX_ALLOC_GID, &gid, PMIX_UINT32);
+    PMIx_Load_procid(&requestor, session->requestor.nspace, session->requestor.rank);
+    PMIx_Info_list_add(dirs, PMIX_REQUESTOR, &requestor, PMIX_PROC);
+
+    cd = PMIX_NEW(dsched_inst_caddy_t);
+    rc = PMIx_Info_list_convert(dirs, &cd->dirs);
+    PMIx_Info_list_release(dirs);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_RELEASE(cd);
+        return rc;
+    }
+    PMIX_RETAIN(session);
+    cd->session = session;
+    rc = PMIx_Session_control(session->session_id, (pmix_info_t *) cd->dirs.array,
+                              cd->dirs.size, instantiate_cb, cd);
+    if (PMIX_SUCCESS != rc) {
+        // PMIx will not call back
+        PMIX_RELEASE(cd);
+    }
+    return rc;
+}
+
 /* Apply a grant: the request gets the proposal's blocks. Returns false,
  * changing nothing, if one of them is no longer free - which a round
  * run on the state it applies to cannot propose. */
@@ -270,6 +452,7 @@ static bool grant(dsched_req_t *req, dsched_alloc_t *alloc)
     dsched_block_t *b;
     dsched_node_t *node;
     char **names = NULL, *list;
+    pmix_status_t rc;
     int n, m;
     bool have;
 
@@ -290,8 +473,12 @@ static bool grant(dsched_req_t *req, dsched_alloc_t *alloc)
         // UINT32_MAX means "no session" - never hand it out
         dsched_globals.next_session_id = 1;
     }
-    pmix_asprintf(&session->alloc_refid, "%s.%u", dsched_globals.myid.nspace,
-                  dsched_globals.next_alloc_id++);
+    if (NULL != req->grant_id) {
+        // the id the requester was told when it chose not to wait
+        session->alloc_refid = strdup(req->grant_id);
+    } else {
+        session->alloc_refid = dsched_new_alloc_id();
+    }
     if (NULL != req->user_refid) {
         session->user_refid = strdup(req->user_refid);
     }
@@ -326,8 +513,28 @@ static bool grant(dsched_req_t *req, dsched_alloc_t *alloc)
                         PMIX_NAME_PRINT(&req->requestor), (NULL == list) ? "" : list);
     free(list);
 
-    dsched_reply(req, PMIX_SUCCESS, dsched_grant_info(session, req));
-    answer_followers(req, PMIX_SUCCESS, session);
+    if (dsched_globals.controller_connected) {
+        /* the requester hears once the controller has made the session -
+         * and its repeats with it */
+        PMIX_RETAIN(req);
+        session->answering = req;
+        rc = instantiate(session, req);
+        if (PMIX_SUCCESS != rc) {
+            pmix_output_verbose(1, dsched_globals.output,
+                                "%s could not direct %s to instantiate %s: %s",
+                                PMIX_NAME_PRINT(&dsched_globals.myid),
+                                PMIX_NAME_PRINT(&dsched_globals.syscontroller),
+                                session->alloc_refid, PMIx_Error_string(rc));
+            session->answering = NULL;
+            dsched_end_session(session);
+            dsched_reply(req, rc, NULL);
+            answer_followers(req, rc, NULL);
+            PMIX_RELEASE(req);
+        }
+    } else {
+        dsched_reply(req, PMIX_SUCCESS, dsched_grant_info(session, req));
+        answer_followers(req, PMIX_SUCCESS, session);
+    }
     dequeue(req);
     return true;
 }
@@ -566,10 +773,7 @@ pmix_status_t dsched_release_allocation(dsched_req_t *req)
                         PMIX_NAME_PRINT(&dsched_globals.myid), session->alloc_refid,
                         (0 < nleft) ? " in part" : "");
     if (0 == nleft) {
-        /* the blocks its users defined go with it */
-        dsched_blocks_drop_session(session->session_id);
-        pmix_pointer_array_set_item(&dsched_globals.sessions, session->index, NULL);
-        PMIX_RELEASE(session);
+        dsched_end_session(session);
     }
     return PMIX_SUCCESS;
 }
