@@ -17,6 +17,7 @@
 #include "src/mca/dmeta/base/base.h"
 #include "src/runtime/dsched_blocks.h"
 #include "src/tools/dsched/dsched.h"
+#include "src/util/dsched_time.h"
 
 #include <unistd.h>
 
@@ -282,8 +283,15 @@ static void request_init(int fd, short args, void *cbdata)
             unplaceable = true;
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_TIME)) {
+            /* passed on to the runtime, which enforces it - so a time it
+             * would read otherwise, or not at all, is refused here */
             take_string(&req->data[n], &req->time, &rcerr);
-            not_acted_on(&req->data[n]);
+            if (NULL != req->time) {
+                req->timelimit = dsched_parse_time(req->time);
+                if (0 > req->timelimit && PMIX_SUCCESS == rcerr) {
+                    rcerr = PMIX_ERR_BAD_PARAM;
+                }
+            }
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_QUEUE)) {
             take_string(&req->data[n], &req->queue, &rcerr);
@@ -378,7 +386,8 @@ static void request_init(int fd, short args, void *cbdata)
 
     /* blocks: how many of which definition. A request for blocks says
      * what it wants in blocks, not also in nodes or cpus */
-    if (PMIX_SUCCESS == rcerr && PMIX_ALLOC_NEW == req->directive) {
+    if (PMIX_SUCCESS == rcerr &&
+        (PMIX_ALLOC_NEW == req->directive || PMIX_ALLOC_EXTEND == req->directive)) {
         if (0 < req->nblocks && NULL == req->rblock) {
             rcerr = PMIX_ERR_BAD_PARAM;
         } else if (NULL != req->rblock) {
@@ -449,8 +458,25 @@ static void request_init(int fd, short args, void *cbdata)
         }
         return;
 
+    case PMIX_ALLOC_EXTEND:
+        dsched_extend_request(req, notwaiting);
+        return;
+
+    case PMIX_ALLOC_REQ_CANCEL: {
+        void *ilist = NULL;
+
+        rc = dsched_cancel_request(req, &ilist);
+        dsched_reply(req, rc, ilist);
+        PMIX_RELEASE(req);
+        if (PMIX_SUCCESS == rc) {
+            // what was waiting behind it may be decided now
+            dsched_schedule_requests();
+        }
+        return;
+    }
+
     default:
-        // extending or reacquiring an allocation is not supported yet
+        // reacquiring, lending: not supported yet
         dsched_reply(req, PMIX_ERR_NOT_SUPPORTED, NULL);
         PMIX_RELEASE(req);
         return;

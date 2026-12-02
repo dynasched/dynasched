@@ -48,6 +48,12 @@ extern void dsched_controller_attached(const pmix_proc_t *controller);
 /* scheduling - all on dsched_globals.evbase */
 extern void dsched_schedule_requests(void);
 extern pmix_status_t dsched_release_allocation(dsched_req_t *req);
+/* Take a PMIX_ALLOC_EXTEND: queue it, or - for more time alone - apply it.
+ * Answers req, now or later, and takes over the reference it came with */
+extern void dsched_extend_request(dsched_req_t *req, bool notwaiting);
+/* Cancel the pending requests a PMIX_ALLOC_REQ_CANCEL names. *ilist
+ * receives what to answer it with, if anything */
+extern pmix_status_t dsched_cancel_request(dsched_req_t *req, void **ilist);
 extern void dsched_drop_requests(const pmix_proc_t *requestor);
 extern void dsched_reply(dsched_req_t *req, pmix_status_t status, void *ilist);
 /* the answer describing a session's grant, as an info list - req, if

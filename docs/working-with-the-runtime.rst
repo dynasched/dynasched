@@ -140,6 +140,12 @@ it for a scheduling round. A request ``dsched`` could never meet is
 refused at once, and one that names resources it cannot place yet, such
 as specific cpus or memory, is refused rather than silently ignored.
 
+A request to extend an allocation waits ahead of every request for a
+new one: a running job's growth comes first. A waiting request can be
+cancelled (``PMIX_ALLOC_REQ_CANCEL``), by its request id or by the
+allocation id it is waiting under. One already granted is released
+instead, and the cancel says so with ``PMIX_ERR_EXISTS``.
+
 
 Granting: the directive, then the answer
 ----------------------------------------
@@ -205,6 +211,15 @@ never sees the answer:
   with the ``PMIX_ALLOC_ID`` it will be granted under, and its grant
   arrives later by directive alone.
 
+An extension of an allocation - more resources, more time, or both - is
+granted the same way: ``dsched`` directs the controller to extend the
+session (``PMIX_SESSION_EXTEND``), with what was added, and answers once
+it has. The answer describes only what the extension added, and
+``ras/pmix`` checks that the controller now holds it in that session.
+A grant or an extension carries the time the request asked for
+(``PMIX_ALLOC_TIME``), and the runtime enforces it: at the limit it ends
+the session, which comes back as any other ending does.
+
 What was granted is described node by node in
 ``PMIX_ALLOC_NODE_RESOURCES``, in both the directive and the answer:
 each node's name and, for a node not granted whole, the processing
@@ -234,7 +249,10 @@ which it does with ``PMIx_Session_control()``:
   sends it once a release of some of a session's nodes has shrunk them
   out of the DVM.
 
-A release can reach ``dsched`` two ways:
+A release names the allocation, by ``PMIX_ALLOC_ID`` or by the session,
+and may name some of its nodes. A release that names nodes and no
+allocation releases each from the allocation holding it, if every one
+of those is the requester's. A release can reach ``dsched`` two ways:
 
 * **Through the controller.** The controller passes the release on, and
   acts on ``dsched``'s answer: ``dsched`` answers it at once, and holds
@@ -280,8 +298,8 @@ The collaboration is being built a step at a time, and
 :ref:`dynasched(7) <man7-dynasched>` lists what ``dsched`` does and does
 not do yet. Of what this chapter describes:
 
-* an allocation is not yet extended by ``PMIX_SESSION_EXTEND``: a
-  request to grow one is refused;
+* a time limit is passed on as asked: there is no default, and no
+  longest;
 * PRRTE gives a session whole nodes only, so a minimum allocatable unit
   smaller than a node cannot yet be granted to it;
 * the inventory is taken once, and later changes to the runtime's nodes
