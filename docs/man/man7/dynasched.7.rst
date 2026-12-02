@@ -527,9 +527,9 @@ These are the parameters most often wanted:
    ``dsched_base_verbose 5`` shows which schedulers are selected.
 
 ``dsched_fifo_priority``
-   The priority of the ``fifo`` scheduler, which orders it among the
-   active schedulers. Each plugin has a ``<framework>_<plugin>_priority``
-   parameter like it.
+   The priority of the ``fifo`` scheduler. The highest-priority
+   scheduler is the one selected. Each plugin has a
+   ``<framework>_<plugin>_priority`` parameter like it.
 
 ``dsched_progress_thread_cpus``, ``dsched_bind_progress_thread_reqd``
    The CPUs to bind ``dsched``'s progress threads to, as a
