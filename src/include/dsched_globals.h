@@ -238,8 +238,6 @@ typedef struct {
     pmix_list_item_t super;
     // name of scheduler that computed it
     char *scheduler;
-    // priority of scheduler component that computed it
-    int pri;
     // the request it is for - retained
     struct dsched_req_s *req;
     // grant or refuse
@@ -370,22 +368,18 @@ typedef struct {
     bool free;
 } dsched_block_snap_t;
 
-/* One scheduling round. Rounds run one at a time: the schedulers are
- * handed a snapshot of the pool and of the pending requests, in the
- * order they arrived, and propose; the meta component chooses one
- * proposal; and the base applies it on dsched_globals.evbase. */
+/* One scheduling round. Rounds run one at a time: the selected scheduler
+ * is handed a snapshot of the pool and of the pending requests, in queue
+ * order, and proposes; and the base applies the proposal on
+ * dsched_globals.evbase. */
 struct dsched_meta_s;
 typedef void (*dsched_meta_cbfunc_t)(struct dsched_meta_s *mt);
 typedef struct dsched_meta_s {
     pmix_object_t super;
     dsched_event_t ev;
-    // called on dsched_globals.evbase once every meta component has
-    // answered; it owns the round from then on, and releases it
+    // called on dsched_globals.evbase once the scheduler has answered;
+    // it owns the round from then on, and releases it
     dsched_meta_cbfunc_t cbfunc;
-    // number of active meta components
-    int nactive;
-    // number that have responded
-    int nresponded;
     // the pool, as the round sees it
     dsched_node_snap_t *pool;
     int npool;
@@ -400,38 +394,11 @@ typedef struct dsched_meta_s {
 } dsched_meta_t;
 PMIX_CLASS_DECLARATION(dsched_meta_t);
 
-// callback object for sched components
-typedef struct {
-    pmix_object_t super;
-    dsched_event_t ev;
-    // the allocation request associated with this response
-    dsched_req_t *req;
-    // recommended allocation request - if NULL, this
-    // means that the scheduler could not activate
-    // any pending request
-    dsched_req_t *activated;
-    // array of allocations (dsched_alloc_t) selected by
-    // each meta component, one per active component
-    pmix_pointer_array_t allocations;
-} dsched_sched_t;
-PMIX_CLASS_DECLARATION(dsched_sched_t);
-
-// framework-level tracker
-typedef struct {
-    pmix_object_t super;
-    dsched_event_t ev;
-    int nactive;
-    int nresponded;
-    void *cbdata;
-} dsched_op_tracker_t;
-PMIX_CLASS_DECLARATION(dsched_op_tracker_t);
-
 // threadshift caddy
 typedef struct {
     pmix_object_t super;
     dsched_event_t ev;
     pmix_status_t status;
-    int order;
     pmix_info_t *info;
     size_t ninfo;
     void *cbdata;
@@ -449,8 +416,6 @@ typedef struct {
     dsched_req_t *req;
     dsched_meta_t *mt;
     dsched_alloc_t *alloc;
-    dsched_op_tracker_t *trk;
-    pmix_pointer_array_t allocations;
     dsched_event_cbfunc_fn_t evcbfunc;
     pmix_info_cbfunc_t infocbfunc;
     pmix_tool_connection_cbfunc_t toolcbfunc;

@@ -49,26 +49,27 @@
 
 /* Instantiate the global vars */
 dsched_sched_globals_t dsched_sched_globals = {
-    .actives = PMIX_LIST_STATIC_INIT(dsched_sched_globals.actives),
+    .active = NULL,
     .initialized = false,
     .selected = false
 };
 
 static pmix_status_t dsched_dsched_base_close(void)
 {
-    dsched_sched_base_active_module_t *active;
+    dsched_sched_base_active_module_t *active = dsched_sched_globals.active;
     pmix_status_t rc;
 
     if (!dsched_sched_globals.initialized) {
         return PMIX_SUCCESS;
     }
 
-    PMIX_LIST_FOREACH(active, &dsched_sched_globals.actives, dsched_sched_base_active_module_t) {
+    if (NULL != active) {
         if (NULL != active->module->finalize) {
             active->module->finalize();
         }
+        PMIX_RELEASE(active);
+        dsched_sched_globals.active = NULL;
     }
-    PMIX_LIST_DESTRUCT(&dsched_sched_globals.actives);
 
     /* Close all active components */
     rc = pmix_mca_base_framework_components_close(&dsched_dsched_base_framework, NULL);
@@ -84,7 +85,7 @@ static pmix_status_t dsched_dsched_base_close(void)
 static pmix_status_t dsched_dsched_base_open(pmix_mca_base_open_flag_t flags)
 {
     // initialize globals
-    PMIX_CONSTRUCT(&dsched_sched_globals.actives, pmix_list_t);
+    dsched_sched_globals.active = NULL;
     dsched_sched_globals.initialized = true;
 
     /* Open up all available components */
@@ -95,74 +96,52 @@ DSCHED_MCA_BASE_FRAMEWORK_DECLARE(dsched, "DynaSched scheduler plugins", NULL, d
                                   dsched_dsched_base_close, dsched_mca_dsched_base_static_components,
                                   PMIX_MCA_BASE_FRAMEWORK_FLAG_DEFAULT);
 
-/* A scheduler has answered for the round, with a proposal in scd->alloc
- * or none. Runs on dsched_globals.evbase. scd is the scheduler's own
- * caddy, holding a reference on the tracker; cd, which the tracker
- * points to, collects the proposals. */
+/* The selected scheduler has answered for the round, with a proposal in
+ * cd->alloc or none. Runs on dsched_globals.evbase. */
 void dsched_sched_base_cbfunc(int sd, short args, void *cbdata)
 {
-    dsched_shift_caddy_t *scd = (dsched_shift_caddy_t*)cbdata;
-    dsched_op_tracker_t *trk = scd->trk;
-    dsched_shift_caddy_t *cd = (dsched_shift_caddy_t*)trk->cbdata;
-    DSCHED_HIDE_UNUSED_PARAMS(sd, args);
-
-    PMIX_ACQUIRE_OBJECT(scd);
-
-    trk->nresponded++;
-    if (NULL != scd->alloc) {
-        // the proposal passes to cd, which releases what it collects
-        pmix_pointer_array_add(&cd->allocations, scd->alloc);
-        scd->alloc = NULL;
-    }
-
-    if (trk->nresponded == trk->nactive) {
-        // all the schedulers have completed
-        DSCHED_THREADSHIFT(cd, dsched_globals.evbase, cd->evcbfunc);
-    }
-    PMIX_RELEASE(scd);
-}
-
-/* Ask every active scheduler for a proposal for the round cd->mt.
- * Runs on dsched_globals.evbase. Each scheduler proposes from the
- * round's snapshot of the pool and the pending requests - on its own
- * thread, if it likes, since it touches nothing else - and answers
- * through dsched_sched_base_cbfunc. */
-void dsched_sched_base_schedule(int sd, short args, void *cbdata)
-{
-    dsched_shift_caddy_t *cd = (dsched_shift_caddy_t*)cbdata;
-    pmix_status_t rc;
-    dsched_op_tracker_t *trk;
-    dsched_sched_base_active_module_t *mod;
-    int order;
+    dsched_shift_caddy_t *cd = (dsched_shift_caddy_t *) cbdata;
+    dsched_meta_t *mt = cd->mt;
     DSCHED_HIDE_UNUSED_PARAMS(sd, args);
 
     PMIX_ACQUIRE_OBJECT(cd);
 
-    // cd holds the tracker's only reference, and releases it with itself
-    trk = PMIX_NEW(dsched_op_tracker_t);
-    trk->cbdata = cd;
-    cd->trk = trk;
-    PMIX_LIST_FOREACH (mod, &dsched_sched_globals.actives, dsched_sched_base_active_module_t) {
-        if (NULL != mod->module->schedule) {
-            trk->nactive++;
-        }
+    // the round takes the proposal over
+    mt->alloc = cd->alloc;
+    cd->alloc = NULL;
+    PMIX_RELEASE(cd);
+    if (NULL != mt->cbfunc) {
+        mt->cbfunc(mt);
     }
-    order = 1;
+}
 
-    PMIX_LIST_FOREACH (mod, &dsched_sched_globals.actives, dsched_sched_base_active_module_t) {
-        if (NULL != mod->module->schedule) {
-            rc = mod->module->schedule(cd, order);
-            if (PMIX_SUCCESS != rc &&
-                PMIX_OPERATION_IN_PROGRESS != rc) {
-                trk->nresponded++;
-            }
-            ++order;
+/* Ask the selected scheduler for a proposal for the round mt. Runs on
+ * dsched_globals.evbase. The scheduler proposes from the round's snapshot
+ * of the pool and the pending requests - on its own thread, if it likes,
+ * since it touches nothing else - and answers through
+ * dsched_sched_base_cbfunc. */
+void dsched_sched_base_schedule(dsched_meta_t *mt)
+{
+    dsched_sched_base_active_module_t *active = dsched_sched_globals.active;
+    dsched_shift_caddy_t *cd;
+    pmix_status_t rc;
+
+    if (NULL == active || NULL == active->module->schedule) {
+        // nobody to ask - the round has no proposal
+        if (NULL != mt->cbfunc) {
+            mt->cbfunc(mt);
         }
+        return;
     }
-
-    if (trk->nresponded == trk->nactive) {
-        // no scheduler is answering - the round has no proposals
-        DSCHED_THREADSHIFT(cd, dsched_globals.evbase, cd->evcbfunc);
+    cd = PMIX_NEW(dsched_shift_caddy_t);
+    cd->mt = mt;
+    rc = active->module->schedule(cd);
+    if (PMIX_SUCCESS != rc && PMIX_OPERATION_IN_PROGRESS != rc) {
+        // it will not answer - the round has no proposal
+        PMIX_RELEASE(cd);
+        if (NULL != mt->cbfunc) {
+            mt->cbfunc(mt);
+        }
     }
 }
 

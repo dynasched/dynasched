@@ -38,7 +38,7 @@
 #include "src/util/pmix_output.h"
 #include "src/util/pmix_printf.h"
 
-#include "src/mca/dmeta/base/base.h"
+#include "src/mca/dsched/base/base.h"
 #include "src/runtime/dsched_blocks.h"
 #include "src/tools/dsched/dsched.h"
 
@@ -1301,7 +1301,7 @@ void dsched_schedule_requests(void)
     }
 
     dsched_globals.round_active = true;
-    dsched_meta_base_schedule(mt);
+    dsched_sched_base_schedule(mt);
 }
 
 static bool name_matches(const dsched_node_t *node, const char *name)
