@@ -91,46 +91,54 @@ typedef struct {
     char **attrs;
 } dsched_regattr_input_t;
 
+/* The attributes dsched acts on, by the PMIx function that carries them
+ * here: what a tool is told when it asks which attributes a function
+ * supports (PMIX_QUERY_ATTRIBUTE_SUPPORT). An attribute is listed only
+ * once dsched does something with it - one accepted and ignored, or
+ * refused, is not. Keep each list in step with the code that reads it. */
+
+/* answered in queries.c; PMIX_HOSTNAME and PMIX_NODEID qualify the
+ * topology queries */
+static char *dsched_query_attrs[] = {"PMIX_QUERY_ALLOCATION",
+                                     "PMIX_QUERY_MIN_ALLOC_UNIT",
+                                     "PMIX_QUERY_RES_BLOCKS",
+                                     "PMIX_QUERY_RES_BLOCK_DEF",
+                                     "PMIX_HWLOC_XML_V1",
+                                     "PMIX_HWLOC_XML_V2",
+                                     "PMIX_HOSTNAME",
+                                     "PMIX_NODEID",
+                                     NULL};
+
+/* read in session.c. Those naming specific cpus or memory are refused,
+ * and those accepted but not acted on yet are not claimed.
+ * PMIX_ORIGIN_USERID and PMIX_ORIGIN_GRPID are believed only from a
+ * relay dsched trusts */
+static char *dsched_alloc_attrs[] = {"PMIX_ALLOC_REQ_ID",
+                                     "PMIX_ALLOC_ID",
+                                     "PMIX_SESSION_ID",
+                                     "PMIX_ALLOC_NUM_NODES",
+                                     "PMIX_ALLOC_NODE_LIST",
+                                     "PMIX_ALLOC_EXCLUDE",
+                                     "PMIX_ALLOC_NUM_CPUS",
+                                     "PMIX_ALLOC_RES_BLOCK",
+                                     "PMIX_ALLOC_NUM_BLOCKS",
+                                     "PMIX_ALLOC_TIME",
+#if defined(PMIX_ALLOC_TIME_LIMIT)
+                                     "PMIX_ALLOC_TIME_LIMIT",
+#endif
+                                     "PMIX_ALLOC_NOT_WAITING",
+#if defined(PMIX_ALLOC_UID)
+                                     "PMIX_ALLOC_UID",
+                                     "PMIX_ALLOC_GID",
+#endif
+                                     "PMIX_REQUESTOR",
+                                     "PMIX_ORIGIN_USERID",
+                                     "PMIX_ORIGIN_GRPID",
+                                     NULL};
+
 static dsched_regattr_input_t dsched_attributes[] = {
-    {.function = "PMIx_Query_info",
-     .attrs = (char *[]){"PMIX_QUERY_NAMESPACES",
-                         "PMIX_QUERY_NAMESPACE_INFO",
-                         "PMIX_QUERY_SPAWN_SUPPORT",
-                         "PMIX_QUERY_DEBUG_SUPPORT",
-                         "PMIX_HWLOC_XML_V1",
-                         "PMIX_HWLOC_XML_V2",
-                         "PMIX_PROC_URI",
-                         "PMIX_QUERY_PROC_TABLE",
-                         "PMIX_QUERY_LOCAL_PROC_TABLE",
-                         "PMIX_QUERY_NUM_PSETS",
-                         "PMIX_QUERY_PSET_NAMES",
-                         "PMIX_JOB_SIZE",
-                         "PMIX_QUERY_NUM_GROUPS",
-                         "PMIX_QUERY_GROUP_NAMES",
-                         "PMIX_QUERY_GROUP_MEMBERSHIP",
-                         NULL}},
-    {.function = "PMIx_Query_info_nb",
-     .attrs = (char *[]){"PMIX_QUERY_NAMESPACES",
-                         "PMIX_QUERY_NAMESPACE_INFO",
-                         "PMIX_QUERY_SPAWN_SUPPORT",
-                         "PMIX_QUERY_DEBUG_SUPPORT",
-                         "PMIX_HWLOC_XML_V1",
-                         "PMIX_HWLOC_XML_V2",
-                         "PMIX_PROC_URI",
-                         "PMIX_QUERY_PROC_TABLE",
-                         "PMIX_QUERY_LOCAL_PROC_TABLE",
-                         "PMIX_QUERY_NUM_PSETS",
-                         "PMIX_QUERY_PSET_NAMES",
-                         "PMIX_JOB_SIZE",
-                         "PMIX_QUERY_NUM_GROUPS",
-                         "PMIX_QUERY_GROUP_NAMES",
-                         "PMIX_QUERY_GROUP_MEMBERSHIP",
-                         "PMIX_QUERY_ALLOCATION",
-                         "PMIX_QUERY_ALLOC_STATUS",
-                         "PMIX_QUERY_MIN_ALLOC_UNIT",
-                         "PMIX_QUERY_RES_BLOCKS",
-                         "PMIX_QUERY_RES_BLOCK_DEF",
-                         NULL}},
+    {.function = "PMIx_Query_info", .attrs = dsched_query_attrs},
+    {.function = "PMIx_Query_info_nb", .attrs = dsched_query_attrs},
     {.function = "PMIx_Job_control", .attrs = (char *[]){"PMIX_JOB_CTRL_TERMINATE", NULL}},
     {.function = "PMIx_Job_control_nb", .attrs = (char *[]){"PMIX_JOB_CTRL_TERMINATE", NULL}},
     {.function = "PMIx_Log", .attrs = (char *[]){"NONE", NULL}},
@@ -138,38 +146,23 @@ static dsched_regattr_input_t dsched_attributes[] = {
     {.function = "PMIx_Register_event_handler", .attrs = (char *[]){"NONE", NULL}},
     {.function = "PMIx_Deregister_event_handler", .attrs = (char *[]){"N/A", NULL}},
     {.function = "PMIx_Notify_event", .attrs = (char *[]){"NONE", NULL}},
-    /* what is acted on - the directives accepted but not acted on yet
-     * are not claimed, and those naming specific cpus or memory are
-     * refused */
-    {.function = "PMIx_Allocation_request",
-     .attrs = (char *[]){"PMIX_ALLOC_REQ_ID",
-                         "PMIX_ALLOC_ID",
-                         "PMIX_ALLOC_NUM_NODES",
-                         "PMIX_ALLOC_NODE_LIST",
-                         "PMIX_ALLOC_EXCLUDE",
-                         "PMIX_ALLOC_NUM_CPUS",
-                         "PMIX_ALLOC_RES_BLOCK",
-                         "PMIX_ALLOC_NUM_BLOCKS",
-                         "PMIX_ALLOC_NOT_WAITING",
-                         "PMIX_REQUESTOR",
-                         NULL}},
+    {.function = "PMIx_Allocation_request", .attrs = dsched_alloc_attrs},
+    {.function = "PMIx_Allocation_request_nb", .attrs = dsched_alloc_attrs},
     {.function = "PMIx_Resource_block",
      .attrs = (char *[]){"PMIX_REQUESTOR",
                          "PMIX_ALLOC_ID",
                          NULL}},
-#if PMIX_NUMERIC_VERSION >= 0x00050000
+    /* only the two reports a system controller makes on a session it
+     * ran: that it is complete, and that it gave resources back. No
+     * other session control is supported yet */
     {.function = "PMIx_Session_control",
-     .attrs = (char *[]){"PMIX_SESSION_CTRL_ID",
-                         "PMIX_SESSION_APP",
-                         "PMIX_SESSION_PAUSE",
-                         "PMIX_SESSION_RESUME",
-                         "PMIX_SESSION_TERMINATE",
-                         "PMIX_SESSION_PREEMPT",
-                         "PMIX_SESSION_RESTORE",
-                         "PMIX_SESSION_SIGNAL",
-                         "PMIX_SESSION_COMPLETE",
-                         NULL}},
+     .attrs = (char *[]){"PMIX_SESSION_COMPLETE",
+                         "PMIX_JOB_INFO_ARRAY",
+#if defined(PMIX_SESSION_RETURNED)
+                         "PMIX_SESSION_RETURNED",
+                         "PMIX_SESSION_RESOURCES",
 #endif
+                         NULL}},
     {.function = ""},
 };
 
