@@ -135,6 +135,51 @@ static void take_string(const pmix_info_t *info, char **dest, pmix_status_t *rce
     *dest = strdup(info->value.data.string);
 }
 
+/* A job a NEW brings to run in its allocation: PMIX_SESSION_APP, an
+ * array of pmix_app_t, and PMIX_SESSION_JOB, an array of pmix_info_t.
+ * Each is copied as given, for the requester's array is PMIx's only
+ * until the request is answered - which a request that does not wait is
+ * at once - and passed on unread when the grant is instantiated. A value
+ * of any other form, or an empty array of apps, is refused as an error
+ * in the request, recording the first error in *rcerr. A key given twice
+ * keeps its last value. */
+static void take_job(const pmix_info_t *info, pmix_data_type_t type, pmix_info_t **dest,
+                     pmix_status_t *rcerr)
+{
+    const pmix_data_array_t *darray = info->value.data.darray;
+    pmix_status_t rc;
+
+    if (PMIX_DATA_ARRAY != info->value.type || NULL == darray || type != darray->type ||
+        (PMIX_APP == type && (0 == darray->size || NULL == darray->array))) {
+        pmix_output_verbose(2, dsched_globals.pmix_output,
+                            "%s scheduler:dsched: directive %s does not carry an array of %s",
+                            PMIX_NAME_PRINT(&dsched_globals.myid), info->key,
+                            PMIx_Data_type_string(type));
+        if (PMIX_SUCCESS == *rcerr) {
+            *rcerr = PMIX_ERR_BAD_PARAM;
+        }
+        return;
+    }
+    if (NULL != *dest) {
+        PMIx_Info_free(*dest, 1);
+    }
+    *dest = PMIx_Info_create(1);
+    if (NULL == *dest) {
+        if (PMIX_SUCCESS == *rcerr) {
+            *rcerr = PMIX_ERR_NOMEM;
+        }
+        return;
+    }
+    rc = PMIx_Info_xfer(*dest, info);
+    if (PMIX_SUCCESS != rc) {
+        PMIx_Info_free(*dest, 1);
+        *dest = NULL;
+        if (PMIX_SUCCESS == *rcerr) {
+            *rcerr = rc;
+        }
+    }
+}
+
 #ifdef PMIX_ALLOC_UID
 /* A number a directive must carry, as a uint32.  Only the
  * PMIX_ALLOC_UID/GID directives use it, and a PMIx that does not
@@ -344,6 +389,12 @@ void dsched_req_received(dsched_state_caddy_t *cd)
             take_string(&req->data[n], &req->begintime, &rcerr);
             not_acted_on(&req->data[n]);
 
+        } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_SESSION_APP)) {
+            take_job(&req->data[n], PMIX_APP, &req->job_apps, &rcerr);
+
+        } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_SESSION_JOB)) {
+            take_job(&req->data[n], PMIX_INFO, &req->job_info, &rcerr);
+
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_NOT_WAITING)) {
             req->notwaiting = true;
 
@@ -384,6 +435,13 @@ void dsched_req_received(dsched_state_caddy_t *cd)
      * has no limit yet to set */
     if (PMIX_SUCCESS == rcerr && NULL != req->tlimit &&
         (NULL != req->time || PMIX_ALLOC_NEW == req->directive)) {
+        rcerr = PMIX_ERR_BAD_PARAM;
+    }
+
+    /* a job comes with a new allocation, to run in it - and its job info
+     * only with its apps */
+    if (PMIX_SUCCESS == rcerr && (NULL != req->job_apps || NULL != req->job_info) &&
+        (PMIX_ALLOC_NEW != req->directive || NULL == req->job_apps)) {
         rcerr = PMIX_ERR_BAD_PARAM;
     }
 

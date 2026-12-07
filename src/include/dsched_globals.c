@@ -288,6 +288,7 @@ static void sesscon(dsched_session_t *p)
     p->returning = false;
     p->answering = NULL;
     p->ends = 0;
+    PMIx_Load_nspace(p->job, NULL);
     p->state = 0;
     PMIX_CONSTRUCT(&p->nodes, pmix_pointer_array_t);
     pmix_pointer_array_init(&p->nodes, DSCHED_GLOBAL_ARRAY_BLOCK_SIZE,
@@ -410,6 +411,8 @@ static void req_con(dsched_req_t *p)
     p->sessionID = UINT32_MAX;
     p->grant_id = NULL;
     p->target = NULL;
+    p->job_apps = NULL;
+    p->job_info = NULL;
     p->received = 0;
     p->allocation = NULL;
     p->nodes_wanted = NULL;
@@ -475,6 +478,12 @@ static void req_des(dsched_req_t *p)
     free(p->tlimit);
     if (NULL != p->target) {
         PMIX_RELEASE(p->target);
+    }
+    if (NULL != p->job_apps) {
+        PMIx_Info_free(p->job_apps, 1);
+    }
+    if (NULL != p->job_info) {
+        PMIx_Info_free(p->job_info, 1);
     }
     if (NULL != p->rbdef) {
         PMIX_RELEASE(p->rbdef);

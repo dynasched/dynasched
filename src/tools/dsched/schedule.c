@@ -331,7 +331,14 @@ static void *grant_info_of(dsched_session_t *session, dsched_req_t *req,
  * answer */
 void *dsched_grant_info(dsched_session_t *session, dsched_req_t *req)
 {
-    return grant_info_of(session, req, &session->nodes, &session->blocks, session->user_refid);
+    void *ilist;
+
+    ilist = grant_info_of(session, req, &session->nodes, &session->blocks, session->user_refid);
+    /* the job the request brought, as the controller named it */
+    if (NULL != ilist && !PMIx_Nspace_invalid(session->job)) {
+        PMIx_Info_list_add(ilist, PMIX_NSPACE, session->job, PMIX_STRING);
+    }
+    return ilist;
 }
 
 /* A granted session's time limit starts: the runtime counts it from when
@@ -389,6 +396,7 @@ typedef struct {
     dsched_session_t *session;  // retained
     pmix_data_array_t dirs;     // the directives, kept until PMIx is done
     pmix_status_t status;
+    pmix_nspace_t job;          // the job it launched there, if it was given one
 } dsched_inst_caddy_t;
 
 static void icon(dsched_inst_caddy_t *p)
@@ -396,6 +404,7 @@ static void icon(dsched_inst_caddy_t *p)
     p->session = NULL;
     PMIX_DATA_ARRAY_CONSTRUCT(&p->dirs, 0, PMIX_INFO);
     p->status = PMIX_ERROR;
+    PMIx_Load_nspace(p->job, NULL);
 }
 static void ides(dsched_inst_caddy_t *p)
 {
@@ -420,6 +429,7 @@ static void instantiated(int sd, short args, void *cbdata)
     session->answering = NULL;
     if (PMIX_SUCCESS == cd->status) {
         session->on_rte = true;
+        PMIx_Load_nspace(session->job, cd->job);
         start_limit(session, req);
         pmix_output_verbose(1, dsched_globals.output,
                             "%s %s instantiated as session %u by %s",
@@ -460,9 +470,16 @@ static void instantiate_cb(pmix_status_t status, pmix_info_t *info, size_t ninfo
                            pmix_release_cbfunc_t release_fn, void *release_cbdata)
 {
     dsched_inst_caddy_t *cd = (dsched_inst_caddy_t *) cbdata;
-    DSCHED_HIDE_UNUSED_PARAMS(info, ninfo);
+    size_t n;
 
     cd->status = status;
+    /* the job the grant brought, if the controller launched one there */
+    for (n = 0; PMIX_SUCCESS == status && NULL != info && n < ninfo; n++) {
+        if (PMIX_CHECK_KEY(&info[n], PMIX_NSPACE) && PMIX_STRING == info[n].value.type &&
+            NULL != info[n].value.data.string) {
+            PMIx_Load_nspace(cd->job, info[n].value.data.string);
+        }
+    }
     if (NULL != release_fn) {
         release_fn(release_cbdata);
     }
@@ -472,7 +489,9 @@ static void instantiate_cb(pmix_status_t status, pmix_info_t *info, size_t ninfo
 /* Direct the controller to instantiate a session: on the nodes it was
  * granted, holding what it was granted on each, for the user it was
  * granted to, and named by our ids. The requester is named too, so that a
- * controller that passed the request on can finish it. */
+ * controller that passed the request on can finish it. A job the request
+ * brought goes with it, for the controller to launch there: the session
+ * then lasts as long as the job does. */
 static pmix_status_t instantiate(dsched_session_t *session, dsched_req_t *req)
 {
     dsched_inst_caddy_t *cd;
@@ -529,6 +548,13 @@ static pmix_status_t instantiate(dsched_session_t *session, dsched_req_t *req)
     PMIx_Info_list_add(dirs, PMIX_ALLOC_GID, &gid, PMIX_UINT32);
     PMIx_Load_procid(&requestor, session->requestor.nspace, session->requestor.rank);
     PMIx_Info_list_add(dirs, PMIX_REQUESTOR, &requestor, PMIX_PROC);
+    /* the job to run in it, as the requester gave it */
+    if (NULL != req->job_apps) {
+        PMIx_Info_list_xfer(dirs, req->job_apps);
+    }
+    if (NULL != req->job_info) {
+        PMIx_Info_list_xfer(dirs, req->job_info);
+    }
 
     cd = PMIX_NEW(dsched_inst_caddy_t);
     rc = PMIx_Info_list_convert(dirs, &cd->dirs);

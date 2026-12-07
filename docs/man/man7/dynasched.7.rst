@@ -130,7 +130,9 @@ request, attribute and answer in full.
    A new allocation: whole nodes (``PMIX_ALLOC_NUM_NODES``), cpus
    (``PMIX_ALLOC_NUM_CPUS``), or blocks of a definition
    (``PMIX_ALLOC_RES_BLOCK``, ``PMIX_ALLOC_NUM_BLOCKS``), from hosts it
-   may name or exclude, for a time (``PMIX_ALLOC_TIME``). Answered when
+   may name or exclude, for a time (``PMIX_ALLOC_TIME``), and with the
+   job it is for if it brings one (``PMIX_SESSION_APP``,
+   ``PMIX_SESSION_JOB``), which the runtime starts in it. Answered when
    it is granted or refused, or at once with ``PMIX_ALLOC_NOT_WAITING``.
    The answer carries the allocation's ``PMIX_ALLOC_ID``.
 
