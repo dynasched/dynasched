@@ -103,6 +103,9 @@ typedef struct dsched_session_s {
     // when its time limit runs out, or 0 if it has none. The runtime
     // enforces the limit; this is what we expect of it
     time_t ends;
+    // the job the controller launched in it, if the request brought one
+    // (PMIX_SESSION_APP): empty otherwise
+    pmix_nspace_t job;
     // the state it last entered (DSCHED_SSN_STATE_*, dsched_state.h)
     int state;
 } dsched_session_t;
@@ -343,6 +346,11 @@ typedef struct dsched_req_s {
     char *grant_id;
     // an EXTEND: the session it grows, retained
     struct dsched_session_s *target;
+    // a NEW: the job to run in the allocation, if it brought one - its
+    // PMIX_SESSION_APP and PMIX_SESSION_JOB, copied as given and passed on
+    // when the grant is instantiated. dsched does not read them
+    pmix_info_t *job_apps;
+    pmix_info_t *job_info;
     // time request was received
     time_t received;
     // assigned allocation - array of resources

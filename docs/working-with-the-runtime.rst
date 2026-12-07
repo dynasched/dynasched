@@ -168,7 +168,12 @@ A grant is two messages, sent in this order:
    ``dsched``'s session id and the allocation by its ``PMIX_ALLOC_ID``,
    and carries what was granted, whom it belongs to, and who asked.
    This is what makes the session: the runtime creates a session only
-   when the scheduler directs it to.
+   when the scheduler directs it to. If the request brought the job
+   the allocation is for (``PMIX_SESSION_APP`` and
+   ``PMIX_SESSION_JOB``), the directive carries it as given, and the
+   runtime starts it in the session and ends the session when the job
+   ends. ``dsched`` passes on the namespace the runtime names for the
+   job (``PMIX_NSPACE``) in its answer.
 
 #. **The answer.** Once the controller has instantiated the session,
    ``dsched`` answers the request. The answer tells the requester what

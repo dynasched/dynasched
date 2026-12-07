@@ -119,6 +119,17 @@ enforces it: at the limit it ends the allocation. With no time given,
 the allocation has no limit. `Time limits`_ describes how to change it
 later.
 
+**With its job.** A request may bring the job the allocation is for:
+``PMIX_SESSION_APP``, an array of ``pmix_app_t``, and optionally
+``PMIX_SESSION_JOB``, an array of ``pmix_info_t`` with the job's own
+attributes. ``dsched`` does not read them. It passes them on to the
+runtime with the grant, and the runtime starts the job in the
+allocation as it makes it. The allocation then lasts as long as the
+job: it ends when the job does, and needs no release. The requester
+may leave once it has its answer. ``PMIX_SESSION_JOB`` without
+``PMIX_SESSION_APP``, or either one on any request but a new
+allocation, is refused with ``PMIX_ERR_BAD_PARAM``.
+
 **Retries.** Give a request a name of your own with
 ``PMIX_ALLOC_REQ_ID``. A request that repeats one already made - the
 same user and the same request id, as a retry after a lost answer
@@ -160,6 +171,10 @@ which may mean waiting for resources to come free. A grant returns
 
 ``PMIX_ALLOC_REQ_ID``, ``PMIX_ALLOC_UID``, ``PMIX_ALLOC_GID``
    Each as the request gave it, if it did.
+
+``PMIX_NSPACE``
+   The namespace of the job the request brought, as the runtime started
+   it, if the request brought one and the runtime named it.
 
 With a runtime attached, the answer comes only once the runtime has
 started the session; if the runtime refuses, nothing was granted, and
