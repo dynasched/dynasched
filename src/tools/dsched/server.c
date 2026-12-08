@@ -129,6 +129,9 @@ static char *dsched_alloc_attrs[] = {"PMIX_ALLOC_REQ_ID",
                                      "PMIX_ALLOC_NOT_WAITING",
                                      "PMIX_SESSION_APP",
                                      "PMIX_SESSION_JOB",
+#if defined(PMIX_ALLOC_INHERITANCE)
+                                     "PMIX_ALLOC_INHERITANCE",
+#endif
 #if defined(PMIX_ALLOC_UID)
                                      "PMIX_ALLOC_UID",
                                      "PMIX_ALLOC_GID",

@@ -413,6 +413,8 @@ static void req_con(dsched_req_t *p)
     p->target = NULL;
     p->job_apps = NULL;
     p->job_info = NULL;
+    p->inherit = 0;
+    p->have_inherit = false;
     p->received = 0;
     p->allocation = NULL;
     p->nodes_wanted = NULL;

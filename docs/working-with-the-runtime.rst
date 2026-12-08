@@ -173,7 +173,10 @@ A grant is two messages, sent in this order:
    ``PMIX_SESSION_JOB``), the directive carries it as given, and the
    runtime starts it in the session and ends the session when the job
    ends. ``dsched`` passes on the namespace the runtime names for the
-   job (``PMIX_NSPACE``) in its answer.
+   job (``PMIX_NSPACE``) in its answer. If the request said what becomes
+   of the allocation's nodes when it ends (``PMIX_ALLOC_INHERITANCE``),
+   the directive carries that too, so the runtime has it however soon
+   the session ends.
 
 #. **The answer.** Once the controller has instantiated the session,
    ``dsched`` answers the request. The answer tells the requester what

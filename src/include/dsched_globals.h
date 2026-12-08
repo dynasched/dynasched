@@ -351,6 +351,11 @@ typedef struct dsched_req_s {
     // when the grant is instantiated. dsched does not read them
     pmix_info_t *job_apps;
     pmix_info_t *job_info;
+    // a NEW: what becomes of its nodes when its session ends
+    // (PMIX_ALLOC_INHERITANCE), if it said - passed on when the grant is
+    // instantiated, for the runtime applies it. dsched does not read it
+    uint8_t inherit;
+    bool have_inherit;
     // time request was received
     time_t received;
     // assigned allocation - array of resources

@@ -132,7 +132,9 @@ request, attribute and answer in full.
    (``PMIX_ALLOC_RES_BLOCK``, ``PMIX_ALLOC_NUM_BLOCKS``), from hosts it
    may name or exclude, for a time (``PMIX_ALLOC_TIME``), and with the
    job it is for if it brings one (``PMIX_SESSION_APP``,
-   ``PMIX_SESSION_JOB``), which the runtime starts in it. Answered when
+   ``PMIX_SESSION_JOB``), which the runtime starts in it, and what
+   becomes of its nodes when it ends (``PMIX_ALLOC_INHERITANCE``), which
+   the runtime applies. Answered when
    it is granted or refused, or at once with ``PMIX_ALLOC_NOT_WAITING``.
    The answer carries the allocation's ``PMIX_ALLOC_ID``.
 

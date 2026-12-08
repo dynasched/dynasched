@@ -395,6 +395,21 @@ void dsched_req_received(dsched_state_caddy_t *cd)
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_SESSION_JOB)) {
             take_job(&req->data[n], PMIX_INFO, &req->job_info, &rcerr);
 
+#if defined(PMIX_ALLOC_INHERITANCE)
+        } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_INHERITANCE)) {
+            /* the runtime applies it, at the end of the session it makes
+             * from the grant; read here only to be sure it is a value the
+             * runtime can take */
+            if (PMIX_SUCCESS != PMIx_Value_get_number(&req->data[n].value, &req->inherit,
+                                                      PMIX_ALLOC_INHERIT)) {
+                if (PMIX_SUCCESS == rcerr) {
+                    rcerr = PMIX_ERR_BAD_PARAM;
+                }
+            } else {
+                req->have_inherit = true;
+            }
+#endif
+
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_NOT_WAITING)) {
             req->notwaiting = true;
 
