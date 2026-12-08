@@ -158,7 +158,9 @@ Any other directive is refused with ``PMIX_ERR_NOT_SUPPORTED``.
 
 **Queries** (``PMIx_Query_info()``): the allocation
 (``PMIX_QUERY_ALLOCATION``), the minimum allocatable unit, the blocks
-defined and what one holds, and a node's topology as hwloc XML.
+defined and what one holds, a node's topology as hwloc XML, and the
+default time limit (``PMIX_QUERY_DEFAULT_ALLOC_TIME``, with a PMIx that
+defines it).
 
 **Session control** (``PMIx_Session_control()``) is how the system
 controller reports a session over (``PMIX_SESSION_COMPLETE``) or some of
@@ -279,6 +281,15 @@ These are the parameters most often wanted:
    Whether a resource block may take resources from more than one
    processor package. The default is no.
 
+``dsched_default_time_limit``
+   The time limit given to a new allocation that asks for none and
+   brings no job to run, in the format of ``PMIX_ALLOC_TIME``: up to
+   five numbers separated by ``:``, read from the right as seconds,
+   minutes, hours, days and months. The default is none: such an
+   allocation has no limit. A value that cannot be read stops
+   ``dsched`` at startup, saying why. A query for
+   ``PMIX_QUERY_DEFAULT_ALLOC_TIME`` returns it.
+
 ``dsched_param_files``
    The parameter files to read, as a comma-delimited list, in place of
    the defaults below. A file later in the list takes precedence over
@@ -307,8 +318,9 @@ scheduler does is not there yet:
   attributes, only the number of nodes, cpus and blocks, the hosts to
   use or exclude, and the time limit are acted on: there are no named
   queues, preemption, dependencies or deferred starts, and memory is
-  not scheduled. A time limit is passed to the runtime as asked, with no
-  default and no longest.
+  not scheduled. A time limit is passed to the runtime as asked, or as
+  the site's default (``dsched_default_time_limit``) for a new
+  allocation that asks none and brings no job. There is no longest.
 
 * The pool is fixed at startup. Nodes the system controller gains or
   loses afterwards are not seen.

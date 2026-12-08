@@ -101,6 +101,9 @@ typedef struct {
  * topology queries */
 static char *dsched_query_attrs[] = {"PMIX_QUERY_ALLOCATION",
                                      "PMIX_QUERY_MIN_ALLOC_UNIT",
+#if defined(PMIX_QUERY_DEFAULT_ALLOC_TIME)
+                                     "PMIX_QUERY_DEFAULT_ALLOC_TIME",
+#endif
                                      "PMIX_QUERY_RES_BLOCKS",
                                      "PMIX_QUERY_RES_BLOCK_DEF",
                                      "PMIX_HWLOC_XML_V1",

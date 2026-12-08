@@ -460,6 +460,20 @@ void dsched_req_received(dsched_state_caddy_t *cd)
         rcerr = PMIX_ERR_BAD_PARAM;
     }
 
+    /* a new allocation that names no limit is given the site's, if there
+     * is one, as though the requester had named it - so the scheduler
+     * sees it, and the runtime enforces it, like any other. One that
+     * brings a job is not: it lasts as long as its job */
+    if (PMIX_SUCCESS == rcerr && PMIX_ALLOC_NEW == req->directive && NULL == req->time &&
+        NULL == req->job_apps && NULL != dsched_globals.default_time) {
+        req->time = strdup(dsched_globals.default_time);
+        if (NULL == req->time) {
+            rcerr = PMIX_ERR_NOMEM;
+        } else {
+            req->timelimit = dsched_globals.default_timelimit;
+        }
+    }
+
     /* the requester, as its controller says, if we may believe it - else
      * whoever handed us the request */
     if (have_ouid && relay_trusted(req)) {

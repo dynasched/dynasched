@@ -468,6 +468,11 @@ typedef struct {
     // dsched_resource_blocks, and whether a block may span packages
     char *resource_blocks;
     bool blocks_span_packages;
+    // dsched_default_time_limit: the limit a new allocation with no job
+    // and no limit of its own is given, as PMIX_ALLOC_TIME would give it,
+    // and in seconds (-1: none)
+    char *default_time;
+    long default_timelimit;
     // allocation requests waiting to be granted, oldest first
     pmix_list_t pending;
     // a scheduling cycle is running, and what has happened since it began

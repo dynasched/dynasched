@@ -28,6 +28,7 @@
 #include "src/util/dsched_daemon_init.h"
 #include "src/util/dsched_error.h"
 #include "src/util/dsched_session_dir.h"
+#include "src/util/dsched_time.h"
 
 #include "src/tools/dsched/dsched.h"
 
@@ -372,6 +373,21 @@ int main(int argc, char *argv[])
                            DSCHED_ERROR_NAME(ret), ret);
         }
         return 1;
+    }
+
+    /* the site's default time limit, if it has one: given as a requester
+     * would give PMIX_ALLOC_TIME, and refused here if a requester's would
+     * be */
+    if (NULL != dsched_globals.default_time && '\0' == dsched_globals.default_time[0]) {
+        dsched_globals.default_time = NULL;
+    }
+    if (NULL != dsched_globals.default_time) {
+        dsched_globals.default_timelimit = dsched_parse_time(dsched_globals.default_time);
+        if (0 > dsched_globals.default_timelimit) {
+            pmix_show_help("help-dsched.txt", "bad-default-time-limit", true,
+                           dsched_globals.default_time);
+            return 1;
+        }
     }
 
     /* Detach from the controlling terminal, if so directed. This has to
