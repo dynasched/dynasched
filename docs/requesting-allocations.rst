@@ -116,8 +116,10 @@ allocatable unit.
 as ``[[[[months:]days:]hours:]minutes:]seconds``: ``90`` and ``1:30``
 are both a minute and a half, and a month is 30 days. The runtime
 enforces it: at the limit it ends the allocation. With no time given,
-the allocation has no limit. `Time limits`_ describes how to change it
-later.
+the allocation has the site's default limit, if the site sets one
+(``dsched_default_time_limit``, in the same format), and otherwise none.
+A query for ``PMIX_QUERY_DEFAULT_ALLOC_TIME`` returns it. An allocation
+that brings its job is given no default: it lasts as long as the job. `Time limits`_ describes how to change it later.
 
 **With its job.** A request may bring the job the allocation is for:
 ``PMIX_SESSION_APP``, an array of ``pmix_app_t``, and optionally
@@ -332,7 +334,11 @@ A block that is not defined is ``PMIX_ERR_NOT_FOUND``.
 * ``PMIX_QUERY_RES_BLOCKS``: the names of the site's blocks and of
   your own;
 * ``PMIX_QUERY_RES_BLOCK_DEF``: what the block a
-  ``PMIX_ALLOC_RES_BLOCK`` qualifier names holds.
+  ``PMIX_ALLOC_RES_BLOCK`` qualifier names holds;
+* ``PMIX_QUERY_DEFAULT_ALLOC_TIME``: the time limit a new allocation is
+  given when it names none, in the format of ``PMIX_ALLOC_TIME`` - an
+  empty string when there is no default. ``dsched`` answers it when it
+  is built against a PMIx that defines the key.
 
 
 Growing an allocation
@@ -508,7 +514,7 @@ describes:
   is refused with ``PMIX_ERR_NOT_SUPPORTED``;
 * queues, preemption, dependencies and deferred starts are accepted but
   not acted on, and memory is not scheduled;
-* a time limit is applied as asked: there is no default, and no
-  longest;
+* a time limit is applied as asked, or as the site's default when none
+  is asked; there is no longest;
 * PRRTE gives a session whole nodes only, so a minimum allocatable unit
   smaller than a node cannot yet be granted to it.

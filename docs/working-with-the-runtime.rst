@@ -332,8 +332,9 @@ The collaboration is being built a step at a time, and
 :ref:`dynasched(7) <man7-dynasched>` lists what ``dsched`` does and does
 not do yet. Of what this chapter describes:
 
-* a time limit is passed on as asked: there is no default, and no
-  longest;
+* a time limit is passed on as asked, or as the site's default
+  (``dsched_default_time_limit``) for a new allocation that asks none
+  and brings no job; there is no longest;
 * PRRTE gives a session whole nodes only, so a minimum allocatable unit
   smaller than a node cannot yet be granted to it;
 * the inventory is taken once, and later changes to the runtime's nodes

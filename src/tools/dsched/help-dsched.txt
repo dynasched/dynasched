@@ -275,3 +275,14 @@ gpu, network and block, and the block named "mau" - the minimum
 allocatable unit - must be defined. For example:
 
   mau:node=1;gpu4:core=16,gpu=1
+#
+[bad-default-time-limit]
+DynaSched could not read its default time limit:
+
+  dsched_default_time_limit: %s
+
+It is given as an allocation request gives PMIX_ALLOC_TIME: up to five
+numbers separated by ':', read from the right as seconds, minutes,
+hours, days and months, so that a bare number is seconds. For example,
+"1:00:00" is one hour, and "90" is ninety seconds. Leave it unset for
+no default limit.

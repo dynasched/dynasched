@@ -299,6 +299,21 @@ static void _query(int sd, short args, void *cbdata)
                     goto done;
                 }
 
+#if defined(PMIX_QUERY_DEFAULT_ALLOC_TIME)
+            } else if (0 == strcmp(q->keys[n], PMIX_QUERY_DEFAULT_ALLOC_TIME)) {
+                /* the limit a new allocation that names none is given -
+                 * empty when there is none, which is an answer too */
+                rc = PMIx_Info_list_add(results, PMIX_QUERY_DEFAULT_ALLOC_TIME,
+                                        (NULL == dsched_globals.default_time)
+                                            ? "" : dsched_globals.default_time,
+                                        PMIX_STRING);
+                if (PMIX_SUCCESS != rc) {
+                    PMIX_ERROR_LOG(rc);
+                    ret = rc;
+                    goto done;
+                }
+#endif
+
             } else {
                 /* a key we do not answer is left out of the results, and
                  * the status tells the requestor so */

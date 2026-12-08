@@ -188,6 +188,17 @@ int dsched_register_params(void)
         "block stays idle rather than be paired with another package's [default: no]",
         PMIX_MCA_BASE_VAR_TYPE_BOOL, &dsched_globals.blocks_span_packages);
 
+    /* the site's default time limit: checked where the daemon starts,
+     * so that a bad value stops it there */
+    dsched_globals.default_time = NULL;
+    (void) pmix_mca_base_var_register(
+        "dsched", "dsched", NULL, "default_time_limit",
+        "The time limit given to a new allocation that names none and brings no job to run, "
+        "in the format of PMIX_ALLOC_TIME: up to five numbers separated by ':', read from the "
+        "right as seconds, minutes, hours, days and months, so a bare number is seconds. An allocation with a job lasts as long as its job and is "
+        "given no default [default: none - such an allocation has no limit]",
+        PMIX_MCA_BASE_VAR_TYPE_STRING, &dsched_globals.default_time);
+
 
     return DSCHED_SUCCESS;
 }
