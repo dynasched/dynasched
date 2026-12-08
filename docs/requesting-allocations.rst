@@ -130,6 +130,14 @@ may leave once it has its answer. ``PMIX_SESSION_JOB`` without
 ``PMIX_SESSION_APP``, or either one on any request but a new
 allocation, is refused with ``PMIX_ERR_BAD_PARAM``.
 
+**When it ends.** ``PMIX_ALLOC_INHERITANCE`` on a new allocation says
+what becomes of its nodes when the allocation ends: whether they go
+back to the scheduler, or stay with the runtime's own pool.
+``dsched`` does not read it. It passes it on to the runtime with the
+grant, which applies it - from the start, so it holds even for an
+allocation whose job ends before the requester has its answer. A value
+of the wrong type is refused with ``PMIX_ERR_BAD_PARAM``.
+
 **Retries.** Give a request a name of your own with
 ``PMIX_ALLOC_REQ_ID``. A request that repeats one already made - the
 same user and the same request id, as a retry after a lost answer

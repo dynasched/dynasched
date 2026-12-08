@@ -548,6 +548,14 @@ static pmix_status_t instantiate(dsched_session_t *session, dsched_req_t *req)
     PMIx_Info_list_add(dirs, PMIX_ALLOC_GID, &gid, PMIX_UINT32);
     PMIx_Load_procid(&requestor, session->requestor.nspace, session->requestor.rank);
     PMIx_Info_list_add(dirs, PMIX_REQUESTOR, &requestor, PMIX_PROC);
+#if defined(PMIX_ALLOC_INHERITANCE)
+    /* what becomes of its nodes when it ends, if the requester said: the
+     * runtime needs it from the start, for a session that ends with its job
+     * may end before the requester is answered */
+    if (req->have_inherit) {
+        PMIx_Info_list_add(dirs, PMIX_ALLOC_INHERITANCE, &req->inherit, PMIX_ALLOC_INHERIT);
+    }
+#endif
     /* the job to run in it, as the requester gave it */
     if (NULL != req->job_apps) {
         PMIx_Info_list_xfer(dirs, req->job_apps);
