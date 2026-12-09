@@ -48,8 +48,8 @@ A first run
 -----------
 
 To see ``dsched`` grant something, pair it with a PRRTE DVM on one
-machine, ask it for an allocation, run a job in it, and give it back.
-This uses the two example programs in ``examples/``, which
+machine, ask the DVM for an allocation, run a job in it, and give it
+back. This uses the example programs in ``examples/``, which
 ``make check`` builds in your build tree. You also need a PRRTE with
 elastic support installed; :ref:`label-running-with-prrte` explains the
 settings used here.
@@ -64,18 +64,21 @@ takes its nodes as the ones it allocates:
           --prtemca pmix_system_controller 1 --prtemca prte_elastic_mode 1
    $ dsched --daemonize --report-uri dsched.uri
 
-Ask ``dsched`` for one node for ten minutes. The answer names the
-allocation, and says what was granted:
+Ask the DVM for one node for ten minutes. PRRTE passes the request on
+to ``dsched``, and passes back the answer, which names the allocation
+and says what was granted:
 
 .. code-block:: sh
 
-   $ examples/alloc_new --uri dsched.uri --nodes 1 --time 10:00
+   $ examples/alloc_new --uri prte.uri --nodes 1 --time 10:00
    allocation id: dsched-myhost-12345.1
    session id:    1
    nodes:         myhost
    cpus:          8
 
-Run a job in the allocation, naming it by its id:
+``alloc_new`` has gone, but the allocation has not: it stands until it
+is released or its ten minutes are up. Run a job in it, naming it by
+its id:
 
 .. code-block:: sh
 
@@ -83,22 +86,24 @@ Run a job in the allocation, naming it by its id:
    myhost
    myhost
 
-Give it back, and stop both:
+Give it back through the DVM, and stop both:
 
 .. code-block:: sh
 
-   $ examples/alloc_release --uri dsched.uri --id dsched-myhost-12345.1
+   $ examples/alloc_release --uri prte.uri --id dsched-myhost-12345.1
    release of dsched-myhost-12345.1: PMIX_SUCCESS
    $ dsterm --uri file:dsched.uri
    $ pterm --dvm-uri file:prte.uri
 
-The allocation is held until it is released, or until its ten minutes
-are up, when PRRTE ends it. Run ``dsched`` with ``-v`` instead of
+PRRTE passes the release on to ``dsched``, ends the session, and then
+tells ``dsched`` the node is free again; at the ten-minute limit, PRRTE
+would have ended it by itself. Run ``dsched`` with ``-v`` instead of
 ``--daemonize`` to watch it grant the node, direct PRRTE to start the
 session, and free the node once PRRTE reports the session over.
 
-Here the requests went to ``dsched`` directly. An application asks
-through the DVM it runs in instead, and PRRTE passes the request on;
-an allocation asked for that way belongs to the job that asked, and
-ends when that job does. :ref:`label-working-with-the-runtime`
-describes both routes.
+An allocation asked for this way does not end with the tool that asked
+for it. One asked for together with its job lasts as long as the job,
+and one a request ties to its requester ends with it.
+:ref:`label-requesting-allocations` describes all three, and the
+other route: asking ``dsched`` directly, which is for standing up a
+new DVM.
