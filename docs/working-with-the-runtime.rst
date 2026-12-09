@@ -127,8 +127,12 @@ How a request reaches dsched
 A process asks for resources with ``PMIx_Allocation_request()``. Its
 PMIx server is part of its DVM, so the request goes to that DVM's
 controller, and up the chain of controllers to the backbone controller,
-which passes it to ``dsched``. A tool may instead connect to ``dsched``
-directly.
+which passes it to ``dsched``. A tool asking for an allocation for a
+DVM to run work in connects to that DVM's controller and asks it in
+the same way. A tool that connects to ``dsched`` directly is standing
+up a new DVM: with a backbone running as an ordinary user, the session
+is made in the backbone itself; a privileged backbone that starts a
+new primary DVM for each grant is not implemented yet.
 
 A controller passing a request on adds what only it can say:
 
@@ -214,9 +218,12 @@ The directive and the answer travel over different connections, so
 nothing but this order would let the runtime count on seeing the
 directive first. Because it does, the runtime can rely on it: when the
 answer to a request it passed on arrives, PRRTE finds the session the
-answer names and finishes it from the request - which namespace owns
-it, what becomes of its nodes when that namespace ends, and that it
-lives as long as that namespace rather than on its own. Those are
+answer names and finishes it from the request: which namespace owns
+it, whether a group may use it, and whether it lives only as long as
+that namespace. By default it does not - an allocation stands until it
+is released or its time runs out, and one made with its job lasts as
+long as the job - but a request can tie the allocation to its
+requester (:ref:`label-requesting-allocations` lists how). Those are
 things only the request says, and ``dsched`` is not asked to understand
 them.
 
@@ -224,7 +231,9 @@ The order also means a grant reaches the runtime even when the runtime
 never sees the answer:
 
 * a tool that asked ``dsched`` directly gets its answer from ``dsched``,
-  but the session is the directive's;
+  but the session is the directive's. A job the tool brought is run as
+  a *batch job*: the runtime has no connection to the tool, so the
+  job's standard input is empty and PRRTE writes its output to files;
 * a request made with ``PMIX_ALLOC_NOT_WAITING`` is answered at once,
   with the ``PMIX_ALLOC_ID`` it will be granted under, and its grant
   arrives later by directive alone.
@@ -257,11 +266,11 @@ holds what a session had until the runtime says it is done with it,
 which it does with ``PMIx_Session_control()``:
 
 * ``PMIX_SESSION_COMPLETE`` - the session is over, and everything it
-  held is free. PRRTE sends it however the session ends: its jobs
+  held is free. PRRTE sends it however the session ends: its job
   finishing, a terminate, its time limit, a release of the whole
-  allocation, or the namespace that owns it ending. Where the session's
-  nodes are shrunk out of the DVM, it is sent once the shrink has
-  finished.
+  allocation, or - for an allocation tied to its requester - the
+  namespace that owns it ending. Where the session's nodes are shrunk
+  out of the DVM, it is sent once the shrink has finished.
 
 * ``PMIX_SESSION_RETURNED`` - some of the session's nodes are free,
   named in ``PMIX_SESSION_RESOURCES``, and the session goes on. PRRTE
@@ -339,5 +348,8 @@ not do yet. Of what this chapter describes:
   smaller than a node cannot yet be granted to it;
 * the inventory is taken once, and later changes to the runtime's nodes
   are not seen;
+* a request made directly to ``dsched`` is granted as a session in the
+  backbone. A privileged backbone is to start a new primary DVM, as the
+  allocation's user, for each grant instead, and does not yet;
 * a request for resources to go to the DVM's general pool
   (``PMIX_ALLOC_SHARE``) is not supported under a scheduler.

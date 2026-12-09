@@ -121,8 +121,10 @@ REQUESTS
 --------
 
 Everything asks ``dsched`` through the standard PMIx APIs, as a PMIx
-tool. :ref:`label-requesting-allocations` describes every kind of
-request, attribute and answer in full.
+tool: a request for an allocation a DVM will run work in comes through
+that DVM's controller, and a tool asks ``dsched`` directly only to
+stand up a new DVM. :ref:`label-requesting-allocations` describes every
+kind of request, attribute and answer in full.
 
 **Allocation requests** (``PMIx_Allocation_request()``), by directive:
 
@@ -134,9 +136,12 @@ request, attribute and answer in full.
    job it is for if it brings one (``PMIX_SESSION_APP``,
    ``PMIX_SESSION_JOB``), which the runtime starts in it, and what
    becomes of its nodes when it ends (``PMIX_ALLOC_INHERITANCE``), which
-   the runtime applies. Answered when
-   it is granted or refused, or at once with ``PMIX_ALLOC_NOT_WAITING``.
-   The answer carries the allocation's ``PMIX_ALLOC_ID``.
+   the runtime applies. Answered when it is granted or refused, or at
+   once with ``PMIX_ALLOC_NOT_WAITING``. The answer carries the
+   allocation's ``PMIX_ALLOC_ID``. The allocation lasts until it is
+   released or its time runs out, or, if it brought its job, as long as
+   the job; it does not end with its requester unless the request asks
+   for that.
 
 ``PMIX_ALLOC_EXTEND``
    More resources for an allocation, more time, or both - or a new time
@@ -329,9 +334,9 @@ scheduler does is not there yet:
   refuses one that holds part of a node until it can give a session
   part of a node.
 
-* An allocation asked for directly is held until it is released, even
-  if its holder goes away. One asked for through PRRTE belongs to the
-  job that asked, and PRRTE ends it when that job ends.
+* A request made directly to ``dsched`` is granted as a session in the
+  backbone. Under a privileged backbone, each such grant is to get a
+  new primary DVM, which is not implemented yet.
 
 * The ``energy`` metric and the ``stdfd`` logger do nothing yet.
 

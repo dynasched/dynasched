@@ -23,43 +23,61 @@ Two ways to reach dsched
 ------------------------
 
 A request reaches ``dsched`` by one of two routes, and the route
-decides who the allocation belongs to.
+decides what the allocation is for.
 
-**Through your DVM.** A process running under a runtime asks its own
-PMIx server, which is part of its DVM. The request goes up the chain of
-controllers to the backbone controller, which passes it to ``dsched``
-(see :ref:`label-overview-fit`). This is the usual route for an
-application. With PRRTE, the allocation then belongs to the job that
-asked: PRRTE ends it when that job ends.
+**Through a DVM.** A process or a tool asks a DVM's controller, and
+the request goes up the chain of controllers to the backbone
+controller, which passes it to ``dsched`` (see
+:ref:`label-overview-fit`). This is the route for an allocation that a
+DVM will run work in: an application growing, a launcher asking for
+the resources to run a job on, or a tool setting up an allocation for
+jobs to run in later. A process running under the DVM asks its own
+PMIx server, which is part of the DVM. A tool connects to the DVM's
+controller and asks it - with PRRTE, to the URI that
+``prte --report-uri`` wrote, as the :ref:`quick start
+<label-quickstart>` does. Tools should not go around the DVM to reach
+``dsched``.
 
-**Directly.** A tool connects to ``dsched`` itself and asks. The
-allocation is then held until it is released, or until its time limit
-runs out - not when the tool disconnects. This is the route for a tool
-that sets up allocations for others to run in, such as the
-:ref:`quick start's <label-quickstart>` ``alloc_new``.
+**Directly.** A tool connects to ``dsched`` itself and asks. That is
+the route for standing up a new DVM, since there is not yet one to ask
+through. How the backbone carries such a grant out depends on how it
+runs:
+
+* **A backbone running as an ordinary user,** as for development and
+  testing, is itself the DVM. The session is made inside it, and jobs
+  are run there with ``prun --alloc-id``, as for any other session.
+* **A privileged backbone** is to start a new primary DVM on the
+  granted resources, as the allocation's user, for every grant. That
+  is not implemented yet.
+
+A job that a direct request brings with it is a *batch job*: the tool
+that asked is not connected to the DVM that runs it, so there is no
+one to send its output to (see `How long an allocation lasts`_).
 
 Either way, the request is the same, and so is the answer. What
-differs is only what the runtime does with the allocation afterwards;
+differs is what the runtime does with the allocation afterwards;
 :ref:`label-working-with-the-runtime` describes both from the
 runtime's side.
 
-**Connecting directly.** A tool finds ``dsched`` in one of these ways:
-
-* ``PMIX_CONNECT_TO_SCHEDULER``: the scheduler on the tool's host,
-  which PMIx advertises there;
-* ``PMIX_SERVER_URI``: the URI that ``dsched --report-uri`` wrote;
-* ``PMIX_SERVER_PIDINFO`` or ``PMIX_SERVER_NSPACE``: a particular
-  ``dsched``, by its pid or its namespace.
-
-``dsched`` accepts only a tool that names itself, with
-``PMIX_TOOL_NSPACE`` and ``PMIX_TOOL_RANK``. The examples connect like
-this:
+**Connecting.** A tool connects to the server it asks with
+``PMIx_tool_init()``. The examples connect to whichever server's URI
+they are given - the DVM controller's, or ``dsched``'s - and name
+themselves, which ``dsched`` requires of a tool that connects to it
+directly (``PMIX_TOOL_NSPACE`` and ``PMIX_TOOL_RANK``):
 
 .. literalinclude:: ../examples/examples.h
    :language: c
    :start-after: // [connect]
    :end-before: // [/connect]
    :dedent: 4
+
+A tool asking ``dsched`` directly finds it in one of these ways:
+
+* ``PMIX_CONNECT_TO_SCHEDULER``: the scheduler on the tool's host,
+  which PMIx advertises there;
+* ``PMIX_SERVER_URI``: the URI that ``dsched --report-uri`` wrote;
+* ``PMIX_SERVER_PIDINFO`` or ``PMIX_SERVER_NSPACE``: a particular
+  ``dsched``, by its pid or its namespace.
 
 **Who you are.** ``dsched`` knows a direct requester's user and group
 from PMIx. A request that a controller passes on names the user it
@@ -68,7 +86,9 @@ established (``PMIX_ORIGIN_USERID``, ``PMIX_ORIGIN_GRPID``), and
 from its own user only. An allocation belongs to the user who asked for
 it, or to the one the request names with ``PMIX_ALLOC_UID`` and
 ``PMIX_ALLOC_GID``. Only that user, or root, may extend it, release it,
-or cancel a request for it.
+or cancel a request for it. Running jobs in it is a little wider: with
+PRRTE, members of the group a request names with ``PMIX_ALLOC_GID`` may
+run jobs in the allocation too, but may not change or release it.
 
 
 Asking for an allocation
@@ -128,7 +148,9 @@ attributes. ``dsched`` does not read them. It passes them on to the
 runtime with the grant, and the runtime starts the job in the
 allocation as it makes it. The allocation then lasts as long as the
 job: it ends when the job does, and needs no release. The requester
-may leave once it has its answer. ``PMIX_SESSION_JOB`` without
+may leave once it has its answer. A job brought on a request made
+directly to ``dsched`` is a batch job, whose output goes to files (see
+`How long an allocation lasts`_). ``PMIX_SESSION_JOB`` without
 ``PMIX_SESSION_APP``, or either one on any request but a new
 allocation, is refused with ``PMIX_ERR_BAD_PARAM``.
 
@@ -138,7 +160,9 @@ back to the scheduler, or stay with the runtime's own pool.
 ``dsched`` does not read it. It passes it on to the runtime with the
 grant, which applies it - from the start, so it holds even for an
 allocation whose job ends before the requester has its answer. A value
-of the wrong type is refused with ``PMIX_ERR_BAD_PARAM``.
+of the wrong type is refused with ``PMIX_ERR_BAD_PARAM``. On a request
+through a DVM, naming it also ties the allocation to its requester;
+`How long an allocation lasts`_ has the details.
 
 **Retries.** Give a request a name of your own with
 ``PMIX_ALLOC_REQ_ID``. A request that repeats one already made - the
@@ -216,6 +240,75 @@ A refusal returns the reason:
      - It was cancelled while it waited (see `Cancelling a request`_).
 
 
+How long an allocation lasts
+----------------------------
+
+What ends an allocation depends on what it was asked for:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 45 55
+
+   * - The request
+     - The allocation lasts
+   * - A new allocation (``PMIX_ALLOC_NEW``)
+     - Until it is released, or its time limit runs out. It does not
+       end with the process or tool that asked for it.
+   * - A new allocation with its job (``PMIX_SESSION_APP``)
+     - As long as the job.
+   * - A spawn with an allocation of its own (``PMIX_SPAWN_ALLOC``)
+     - As long as the spawned job.
+
+The runtime enforces all three: it ends the session when the job ends
+or the limit runs out, and then tells ``dsched`` its resources are
+free (see :ref:`label-working-with-the-runtime`).
+
+**Asking and leaving.** Because an allocation does not end with its
+requester, a tool can ask for one, take its answer, and leave: the
+allocation stands for jobs to run in later, with
+``prun --alloc-id``, until something releases it or its time runs out.
+The same goes for an allocation with its job: the requester may leave
+once it has its answer, and the job runs on. A plain allocation with
+no time limit, though, is held until someone releases it; a site can
+give every such allocation a limit with ``dsched_default_time_limit``
+(see `Asking for an allocation`_).
+
+**Tying it to the requester.** A request through a DVM can ask for the
+older behaviour instead, an allocation that ends when the process that
+asked for it does, in any of these ways:
+
+* ``PMIX_ALLOC_CHILD_SEP`` given as false;
+* ``PMIX_SESSION_SEP`` given as false;
+* ``PMIX_ALLOC_INHERITANCE`` naming what becomes of the nodes when the
+  requester ends, with no ``PMIX_ALLOC_CHILD_SEP`` to say otherwise.
+
+``PMIX_ALLOC_CHILD_SEP`` given as true keeps the allocation separate,
+whatever else the request says.
+
+**What becomes of its nodes.** When an allocation ends,
+``PMIX_ALLOC_INHERITANCE`` decides where its nodes go:
+
+* ``PMIX_ALLOC_INHERIT_NONE`` or ``PMIX_ALLOC_INHERIT_CHILD``: back to
+  the scheduler, which means the runtime first shrinks them out of its
+  DVM;
+* by default, and with ``PMIX_ALLOC_INHERIT_DEFAULT`` or
+  ``PMIX_ALLOC_INHERIT_CHILD_DEFAULT``: into the DVM's general pool,
+  where its daemons stay, and the scheduler is told they are free.
+
+**A batch job.** A job that a request made directly to ``dsched``
+brings with it runs in a DVM the requester never connected to, so
+there is nowhere to send its output. With PRRTE, such a job's
+standard input is empty, and its output goes to files: where its
+``PMIX_SESSION_JOB`` directives say (``PMIX_OUTPUT_TO_FILE`` or
+``PMIX_OUTPUT_TO_DIRECTORY``), and otherwise to
+``prte.<namespace>.<rank>.out`` and ``.err`` in the job's working
+directory, or its owner's home directory if it has none. The stem
+``prte`` is PRRTE's ``prte_pmix_batch_output`` MCA parameter. A job
+asked for through a DVM is not a batch job: its requester is connected
+to the DVM, and can have the job's output forwarded to it with
+``PMIx_IOF_pull()``.
+
+
 Not waiting for the answer
 --------------------------
 
@@ -227,7 +320,7 @@ requester with nothing to do until the resources are there:
 
 .. code-block:: sh
 
-   $ examples/alloc_new --uri dsched.uri --nodes 2 --req-id nightly --no-wait
+   $ examples/alloc_new --uri prte.uri --nodes 2 --req-id nightly --no-wait
    accepted; it will be granted as:
    allocation id: dsched-myhost-12345.2
    request id:    nightly
@@ -250,8 +343,9 @@ the request id it was asked for under:
    node2                    8 slots  dsched-myhost-12345.2 nightly
    node3                    8 slots  -
 
-A request that waits for its answer belongs to its connection: a
-requester that disconnects while it waits takes its request with it.
+A request made directly to ``dsched`` that waits for its answer
+belongs to its connection: a requester that disconnects while it waits
+takes its request with it.
 
 
 How requests are decided
@@ -395,9 +489,9 @@ For example, against an allocation granted for ten minutes:
 
 .. code-block:: sh
 
-   $ examples/alloc_extend  --uri dsched.uri --id $ID --time 5:00         # 15 minutes left
-   $ examples/alloc_release --uri dsched.uri --id $ID --time 1:00         # 14
-   $ examples/alloc_extend  --uri dsched.uri --id $ID --time-limit 30:00  # 30
+   $ examples/alloc_extend  --uri prte.uri --id $ID --time 5:00         # 15 minutes left
+   $ examples/alloc_release --uri prte.uri --id $ID --time 1:00         # 14
+   $ examples/alloc_extend  --uri prte.uri --id $ID --time-limit 30:00  # 30
 
 A request may give ``PMIX_ALLOC_TIME`` or ``PMIX_ALLOC_TIME_LIMIT``, not
 both, and a new allocation cannot set a limit it does not have yet. An
@@ -475,7 +569,7 @@ Nothing waiting or granted under the name is ``PMIX_ERR_NOT_FOUND``.
 
 .. code-block:: sh
 
-   $ examples/alloc_cancel --uri dsched.uri --req-id nightly
+   $ examples/alloc_cancel --uri prte.uri --req-id nightly
    cancel: PMIX_SUCCESS
 
 
@@ -518,3 +612,6 @@ describes:
   is asked; there is no longest;
 * PRRTE gives a session whole nodes only, so a minimum allocatable unit
   smaller than a node cannot yet be granted to it.
+* a request made directly to ``dsched`` is granted as a session in the
+  backbone, whichever way the backbone runs; starting a new primary DVM
+  for it under a privileged backbone is not implemented yet.

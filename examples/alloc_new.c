@@ -14,9 +14,10 @@
  *             [--hosts LIST] [--exclude LIST] [--time T] [--req-id ID]
  *             [--no-wait]
  *
- * FILE holds the URI of the server to ask: dsched's, or PRRTE's, which
- * passes the request on. Asked of dsched directly, the allocation is held
- * until it is released (see alloc_release), even after this program exits.
+ * FILE holds the URI of the server to ask: PRRTE's, which passes the
+ * request on, or dsched's. Either way, the allocation is held until it is
+ * released (see alloc_release) or its time runs out, even after this
+ * program exits.
  */
 
 #include <getopt.h>
