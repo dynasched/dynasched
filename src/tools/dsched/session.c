@@ -9,6 +9,7 @@
 
 #include "dsched_config.h"
 #include <limits.h>
+#include <math.h>
 #include <time.h>
 
 #include "src/mca/preg/preg.h"
@@ -180,6 +181,38 @@ static void take_job(const pmix_info_t *info, pmix_data_type_t type, pmix_info_t
     }
 }
 
+/* A flag a directive carries: a boolean - or no value at all, or a
+ * "true"/"false" string, which PMIx reads as one. Anything else is
+ * refused as an error in the request, recording the first error in
+ * *rcerr, and reads as false. */
+static bool take_bool(const pmix_info_t *info, pmix_status_t *rcerr)
+{
+    pmix_boolean_t b = PMIx_Value_true(&info->value);
+
+    if (PMIX_NON_BOOL == b) {
+        pmix_output_verbose(2, dsched_globals.pmix_output,
+                            "%s scheduler:dsched: directive %s does not carry a boolean",
+                            PMIX_NAME_PRINT(&dsched_globals.myid), info->key);
+        if (PMIX_SUCCESS == *rcerr) {
+            *rcerr = PMIX_ERR_BAD_PARAM;
+        }
+        return false;
+    }
+    return (PMIX_BOOL_TRUE == b);
+}
+
+/* A list of hosts a directive carries: a string, or a PMIx regex, which
+ * is a string too. Anything else is refused as take_string refuses it. */
+static void take_hosts(const pmix_info_t *info, char **dest, pmix_status_t *rcerr)
+{
+    if (PMIX_REGEX == info->value.type && NULL != info->value.data.string) {
+        free(*dest);
+        *dest = strdup(info->value.data.string);
+        return;
+    }
+    take_string(info, dest, rcerr);
+}
+
 #ifdef PMIX_ALLOC_UID
 /* A number a directive must carry, as a uint32.  Only the
  * PMIX_ALLOC_UID/GID directives use it, and a PMIx that does not
@@ -206,7 +239,7 @@ void dsched_req_received(dsched_state_caddy_t *cd)
     size_t n;
     uint64_t u64;
     pmix_status_t rc, rcerr = PMIX_SUCCESS;
-    bool have_ouid = false, unplaceable = false;
+    bool have_ouid = false, unplaceable = false, asks = false;
     uint32_t ouid = 0, ogid = 0;
 
     pmix_output_verbose(2, dsched_globals.pmix_output,
@@ -252,12 +285,16 @@ void dsched_req_received(dsched_state_caddy_t *cd)
                 continue;
             }
             req->num_nodes = (int)u64;
+            if (0 < u64) {
+                asks = true;
+            }
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_NODE_LIST)) {
-            take_string(&req->data[n], &req->nlist, &rcerr);
+            take_hosts(&req->data[n], &req->nlist, &rcerr);
+            asks = true;
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_EXCLUDE)) {
-            take_string(&req->data[n], &req->exclude, &rcerr);
+            take_hosts(&req->data[n], &req->exclude, &rcerr);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_NUM_CPUS)) {
             rc = PMIx_Value_get_number(&req->data[n].value, &u64, PMIX_UINT64);
@@ -278,17 +315,23 @@ void dsched_req_received(dsched_state_caddy_t *cd)
                 continue;
             }
             req->num_cpus = (int)u64;
+            if (0 < u64) {
+                asks = true;
+            }
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_NUM_CPU_LIST)) {
             take_string(&req->data[n], &req->ncpulist, &rcerr);
             unplaceable = true;
+            asks = true;
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_CPU_LIST)) {
             take_string(&req->data[n], &req->cpulist, &rcerr);
             unplaceable = true;
+            asks = true;
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_RES_BLOCK)) {
             take_string(&req->data[n], &req->rblock, &rcerr);
+            asks = true;
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_NUM_BLOCKS)) {
             rc = PMIx_Value_get_number(&req->data[n].value, &req->nblocks, PMIX_UINT64);
@@ -297,6 +340,7 @@ void dsched_req_received(dsched_state_caddy_t *cd)
                     rcerr = PMIX_ERR_BAD_PARAM;
                 }
             }
+            asks = true;
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_REQUESTOR)) {
             /* whom a controller passes the request on for */
@@ -327,6 +371,13 @@ void dsched_req_received(dsched_state_caddy_t *cd)
                 }
                 // continue processing as we may need some of the info
                 // when reporting back the error
+            } else if (!isfinite(req->memsize) || 0.0f > req->memsize) {
+                /* a size in Mbytes */
+                if (PMIX_SUCCESS == rcerr) {
+                    rcerr = PMIX_ERR_BAD_PARAM;
+                }
+            } else if (0.0f < req->memsize) {
+                asks = true;
             }
             unplaceable = true;
 
@@ -358,7 +409,7 @@ void dsched_req_received(dsched_state_caddy_t *cd)
             not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_PREEMPTIBLE)) {
-            req->preemptible = (PMIX_BOOL_TRUE == PMIx_Value_true(&req->data[n].value));
+            req->preemptible = take_bool(&req->data[n], &rcerr);
             not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_LEND)) {
@@ -370,15 +421,15 @@ void dsched_req_received(dsched_state_caddy_t *cd)
             not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_WAIT_ALL_NODES)) {
-            req->waitall = (PMIX_BOOL_TRUE == PMIx_Value_true(&req->data[n].value));
+            req->waitall = take_bool(&req->data[n], &rcerr);
             not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_SHARE)) {
-            req->share = (PMIX_BOOL_TRUE == PMIx_Value_true(&req->data[n].value));
+            req->share = take_bool(&req->data[n], &rcerr);
             not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_NOSHELL)) {
-            req->noshell = (PMIX_BOOL_TRUE == PMIx_Value_true(&req->data[n].value));
+            req->noshell = take_bool(&req->data[n], &rcerr);
             not_acted_on(&req->data[n]);
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_DEPENDENCY)) {
@@ -401,7 +452,9 @@ void dsched_req_received(dsched_state_caddy_t *cd)
              * from the grant; read here only to be sure it is a value the
              * runtime can take */
             if (PMIX_SUCCESS != PMIx_Value_get_number(&req->data[n].value, &req->inherit,
-                                                      PMIX_ALLOC_INHERIT)) {
+                                                      PMIX_ALLOC_INHERIT) ||
+                PMIX_ALLOC_INHERIT_NONE > req->inherit ||
+                PMIX_ALLOC_INHERIT_CHILD_DEFAULT < req->inherit) {
                 if (PMIX_SUCCESS == rcerr) {
                     rcerr = PMIX_ERR_BAD_PARAM;
                 }
@@ -411,6 +464,8 @@ void dsched_req_received(dsched_state_caddy_t *cd)
 #endif
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_NOT_WAITING)) {
+            /* checked as the boolean it is; its presence is what is acted on */
+            (void) take_bool(&req->data[n], &rcerr);
             req->notwaiting = true;
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_USERID)) {
@@ -446,6 +501,11 @@ void dsched_req_received(dsched_state_caddy_t *cd)
     if (PMIX_SUCCESS == rcerr && (0 > req->num_nodes || 0 > req->num_cpus)) {
         rcerr = PMIX_ERR_BAD_PARAM;
     }
+    /* a new allocation asks for some resource */
+    if (PMIX_SUCCESS == rcerr && PMIX_ALLOC_NEW == req->directive && !asks) {
+        rcerr = PMIX_ERR_BAD_PARAM;
+    }
+
     /* more or less time, or a given limit - not both; and a new allocation
      * has no limit yet to set */
     if (PMIX_SUCCESS == rcerr && NULL != req->tlimit &&
@@ -496,9 +556,7 @@ void dsched_req_received(dsched_state_caddy_t *cd)
      * what it wants in blocks, not also in nodes or cpus */
     if (PMIX_SUCCESS == rcerr &&
         (PMIX_ALLOC_NEW == req->directive || PMIX_ALLOC_EXTEND == req->directive)) {
-        if (0 < req->nblocks && NULL == req->rblock) {
-            rcerr = PMIX_ERR_BAD_PARAM;
-        } else if (NULL != req->rblock) {
+        if (NULL != req->rblock) {
             if (0 < req->num_nodes || 0 < req->num_cpus) {
                 rcerr = PMIX_ERR_BAD_PARAM;
             } else {

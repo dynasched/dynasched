@@ -129,8 +129,9 @@ one whole node; a site can make it smaller (see
 ``PMIX_ALLOC_EXCLUDE``
    Hosts never to be given.
 
-Asking for none of these, a request is for one block of the minimum
-allocatable unit.
+A new request has to ask for nodes, cpus, memory or blocks: one that
+asks for none of these - only for hosts to leave out, say - is refused
+with ``PMIX_ERR_BAD_PARAM``.
 
 **How long.** ``PMIX_ALLOC_TIME`` is how long the allocation may run,
 as ``[[[[months:]days:]hours:]minutes:]seconds``: ``90`` and ``1:30``
