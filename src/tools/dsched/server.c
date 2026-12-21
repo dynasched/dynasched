@@ -113,9 +113,7 @@ static char *dsched_query_attrs[] = {"PMIX_QUERY_ALLOCATION",
                                      NULL};
 
 /* read in session.c. Those naming specific cpus or memory are refused,
- * and those accepted but not acted on yet are not claimed.
- * PMIX_ORIGIN_USERID and PMIX_ORIGIN_GRPID are believed only from a
- * relay dsched trusts */
+ * and those accepted but not acted on yet are not claimed */
 static char *dsched_alloc_attrs[] = {"PMIX_ALLOC_REQ_ID",
                                      "PMIX_ALLOC_ID",
                                      "PMIX_SESSION_ID",
@@ -140,8 +138,6 @@ static char *dsched_alloc_attrs[] = {"PMIX_ALLOC_REQ_ID",
                                      "PMIX_ALLOC_GID",
 #endif
                                      "PMIX_REQUESTOR",
-                                     "PMIX_ORIGIN_USERID",
-                                     "PMIX_ORIGIN_GRPID",
                                      NULL};
 
 static dsched_regattr_input_t dsched_attributes[] = {

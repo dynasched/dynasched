@@ -259,6 +259,19 @@ AC_DEFUN([DSCHED_CHECK_PMIX],[
                          AC_MSG_WARN([with the required capability.])
                          AC_MSG_ERROR([Cannot continue.])])
 
+    AC_MSG_CHECKING([for PMIx relayed requester identity])
+    DSCHED_CHECK_PMIX_CAP([RELAYED_ID],
+                        [AC_MSG_RESULT([yes])],
+                        [AC_MSG_RESULT([no])
+                         AC_MSG_WARN([Your PMIx version does not include the])
+                         AC_MSG_WARN([PMIX_CAP_RELAYED_ID capability flag.])
+                         AC_MSG_WARN([DynaSched requires it to learn which user made a])
+                         AC_MSG_WARN([request a runtime relays: an earlier PMIx takes every])
+                         AC_MSG_WARN([such request as the runtime's own.])
+                         AC_MSG_WARN([Please point us to a PMIx installation])
+                         AC_MSG_WARN([with the required capability.])
+                         AC_MSG_ERROR([Cannot continue.])])
+
     AC_MSG_CHECKING([for LTO compatibility])
     DSCHED_CHECK_PMIX_CAP([LTO],
                         [DSCHED_PMIX_LTO_CAPABILITY=1

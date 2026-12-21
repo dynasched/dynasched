@@ -89,7 +89,10 @@ or in a parameter file.
 
 * **A user the scheduler may run as.** PRRTE accepts a scheduler
   running as root, as the user the DVM runs as, or as one of the users
-  listed in ``pmix_scheduler_uids``.
+  listed in ``pmix_scheduler_uids``. For ``dsched`` to see which user
+  made each request the DVM passes on, the DVM must run as root - as a
+  multi-user DVM does - or as ``dsched``'s own user. A DVM of any other
+  user has every request it passes on taken as its own.
 
 For example, a DVM that defers to the system scheduler on its node:
 
