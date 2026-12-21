@@ -137,11 +137,11 @@ new primary DVM for each grant is not implemented yet.
 A controller passing a request on adds what only it can say:
 
 * **who asked** - the process (``PMIX_REQUESTOR``), and the user and
-  group the controller established for it (``PMIX_ORIGIN_USERID``,
-  ``PMIX_ORIGIN_GRPID``). To ``dsched``'s PMIx, the controller itself
-  is the requester, so ``dsched`` takes the user and group the
-  controller names - from its system controller, root, or its own user
-  only;
+  group (``PMIX_USERID``, ``PMIX_GRPID``) its PMIx server established
+  for it, passed on unchanged. ``dsched``'s PMIx keeps them when the
+  controller runs as root or as ``dsched``'s own user, and otherwise
+  takes the request as the controller's own - so run the controller
+  that passes on users' requests as one of those;
 * **whom the allocation is for** - ``PMIX_ALLOC_UID`` and
   ``PMIX_ALLOC_GID``, which PRRTE settles before passing the request
   on;

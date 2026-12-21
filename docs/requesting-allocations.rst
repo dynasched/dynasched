@@ -79,11 +79,12 @@ A tool asking ``dsched`` directly finds it in one of these ways:
 * ``PMIX_SERVER_PIDINFO`` or ``PMIX_SERVER_NSPACE``: a particular
   ``dsched``, by its pid or its namespace.
 
-**Who you are.** ``dsched`` knows a direct requester's user and group
-from PMIx. A request that a controller passes on names the user it
-established (``PMIX_ORIGIN_USERID``, ``PMIX_ORIGIN_GRPID``), and
-``dsched`` believes that from its system controller, from root, and
-from its own user only. An allocation belongs to the user who asked for
+**Who you are.** ``dsched`` knows your user and group from PMIx, as the
+server you connected to established them. A controller passing your
+request on passes them on unchanged, and ``dsched``'s PMIx keeps them
+when the controller runs as root or as ``dsched``'s own user; from a
+controller running as any other user, the request is that controller's
+own. An allocation belongs to the user who asked for
 it, or to the one the request names with ``PMIX_ALLOC_UID`` and
 ``PMIX_ALLOC_GID``. Only that user, or root, may extend it, release it,
 or cancel a request for it. Running jobs in it is a little wider: with

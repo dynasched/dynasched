@@ -31,18 +31,6 @@ static void not_acted_on(const pmix_info_t *info)
                         PMIX_NAME_PRINT(&dsched_globals.myid), info->key);
 }
 
-/* May the process that handed us a request speak for whoever it names as
- * the requester? Root and our own user may, and so may our system
- * controller, which passes on its users' requests */
-static bool relay_trusted(const dsched_req_t *req)
-{
-    if (req->have_uid && (0 == req->uid || (uint32_t) geteuid() == req->uid)) {
-        return true;
-    }
-    return dsched_globals.controller_connected &&
-           PMIx_Check_procid(&req->client, &dsched_globals.syscontroller);
-}
-
 /* The definition a request's PMIX_ALLOC_RES_BLOCK names: the site's, or
  * one of the requester's own - in the session it runs in (the
  * PMIX_SESSION_ID its controller adds), else in its namespace */
@@ -239,8 +227,7 @@ void dsched_req_received(dsched_state_caddy_t *cd)
     size_t n;
     uint64_t u64;
     pmix_status_t rc, rcerr = PMIX_SUCCESS;
-    bool have_ouid = false, unplaceable = false, asks = false;
-    uint32_t ouid = 0, ogid = 0;
+    bool unplaceable = false, asks = false;
 
     pmix_output_verbose(2, dsched_globals.pmix_output,
                         "%s scheduler:dsched: init request",
@@ -353,14 +340,6 @@ void dsched_req_received(dsched_state_caddy_t *cd)
                                  req->data[n].value.data.proc->rank);
             }
 
-        } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ORIGIN_USERID)) {
-            if (PMIX_SUCCESS == PMIx_Value_get_number(&req->data[n].value, &ouid, PMIX_UINT32)) {
-                have_ouid = true;
-            }
-
-        } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ORIGIN_GRPID)) {
-            (void) PMIx_Value_get_number(&req->data[n].value, &ogid, PMIX_UINT32);
-
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_ALLOC_MEM_SIZE)) {
             rc = PMIx_Value_get_number(&req->data[n].value, &req->memsize, PMIX_FLOAT);
             if (PMIX_SUCCESS != rc) {
@@ -469,8 +448,11 @@ void dsched_req_received(dsched_state_caddy_t *cd)
             req->notwaiting = true;
 
         } else if (PMIX_CHECK_KEY(&req->data[n], PMIX_USERID)) {
-            /* PMIx stamps the requester's user and group on every request
-             * it passes up, replacing any the requester supplied */
+            /* PMIx gives us the requester's user and group: those its
+             * connection established, or - from a peer running as root or
+             * as our own user, such as a runtime passing on its users'
+             * requests - those that peer relays, as the server the
+             * requester connected to established them */
             if (PMIX_SUCCESS == PMIx_Value_get_number(&req->data[n].value, &req->uid,
                                                       PMIX_UINT32)) {
                 req->have_uid = true;
@@ -532,14 +514,6 @@ void dsched_req_received(dsched_state_caddy_t *cd)
         } else {
             req->timelimit = dsched_globals.default_timelimit;
         }
-    }
-
-    /* the requester, as its controller says, if we may believe it - else
-     * whoever handed us the request */
-    if (have_ouid && relay_trusted(req)) {
-        req->uid = ouid;
-        req->gid = ogid;
-        req->have_uid = true;
     }
 
     /* resources we cannot place yet are refused, not silently ignored */
